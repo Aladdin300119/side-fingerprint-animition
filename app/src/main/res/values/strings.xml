@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Side Fingerprint FX</string>
+    <string name="channel_name">Fingerprint effects</string>
+    <string name="notif_title">Fingerprint effects active</string>
+    <string name="notif_text">Waiting for screen wake / unlock</string>
+    <string name="notif_stop">Stop</string>
+</resources>

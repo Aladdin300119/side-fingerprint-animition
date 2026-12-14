@@ -25,11 +25,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK (accepts licenses, installs platform 35)
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-35 build-tools;34.0.0 build-tools;35.0.0"
 
+      # The project ships gradle-wrapper.properties but not the wrapper JAR / gradlew,
+      # so install Gradle 8.9 (required by AGP 8.7) directly instead of using ./gradlew.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

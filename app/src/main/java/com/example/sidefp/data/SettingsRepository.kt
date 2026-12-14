@@ -1,0 +1,72 @@
+package com.example.sidefp.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.sidefp.anim.AnimStyle
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+private val Context.fpDataStore by preferencesDataStore(name = "fp_settings")
+
+/** Single source of truth for settings; shared by the UI process and the overlay service. */
+class SettingsRepository(context: Context) {
+    private val store = context.applicationContext.fpDataStore
+
+    val settings: Flow<FpSettings> = store.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { it.toSettings() }
+
+    suspend fun save(s: FpSettings) {
+        store.edit { p ->
+            p[K.STYLE] = s.style.name
+            p[K.SIDE] = s.side.name
+            p[K.Y] = s.yFraction
+            p[K.COLOR] = s.colorArgb
+            p[K.SCALE] = s.scale
+            p[K.SPEED] = s.speed
+            p[K.OPACITY] = s.opacity
+            p[K.TRIGGER] = s.trigger.name
+            p[K.LOW_POWER] = s.lowPower
+            p[K.ENABLED] = s.serviceEnabled
+        }
+    }
+
+    suspend fun setServiceEnabled(enabled: Boolean) {
+        store.edit { it[K.ENABLED] = enabled }
+    }
+
+    private fun Preferences.toSettings(): FpSettings {
+        val d = FpSettings()
+        return FpSettings(
+            style = enumOr(this[K.STYLE], d.style),
+            side = enumOr(this[K.SIDE], d.side),
+            yFraction = (this[K.Y] ?: d.yFraction).coerceIn(0.02f, 0.98f),
+            colorArgb = this[K.COLOR] ?: d.colorArgb,
+            scale = (this[K.SCALE] ?: d.scale).coerceIn(0.5f, 2f),
+            speed = (this[K.SPEED] ?: d.speed).coerceIn(0.5f, 2f),
+            opacity = (this[K.OPACITY] ?: d.opacity).coerceIn(0.2f, 1f),
+            trigger = enumOr(this[K.TRIGGER], d.trigger),
+            lowPower = this[K.LOW_POWER] ?: d.lowPower,
+            serviceEnabled = this[K.ENABLED] ?: d.serviceEnabled
+        )
+    }
+
+    private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
+        name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default
+
+    private object K {
+        val STYLE = stringPreferencesKey("style")
+        val SIDE = stringPreferencesKey("side")
+        val Y = floatPreferencesKey("y_fraction")
+        val COLOR = intPreferencesKey("color")
+        val SCALE = floatPreferencesKey("scale")
+        val SPEED = floatPreferencesKey("speed")
+        val OPACITY = floatPreferencesKey("opacity")
+        val TRIGGER = stringPreferencesKey("trigger")
+        val LOW_POWER = booleanPreferencesKey("low_power")
+        val ENABLED = booleanPreferencesKey("service_enabled")
+    }
+}
