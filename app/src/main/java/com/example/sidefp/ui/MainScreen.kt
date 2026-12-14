@@ -1,6 +1,9 @@
 package com.example.sidefp.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
@@ -125,18 +128,25 @@ fun MainScreen(vm: SettingsViewModel) {
                     }
                     Switch(cur.lowPower, { v -> change { it.copy(lowPower = v) } })
                 }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Pre-warm window (faster start)")
+                        Text("Keeps an invisible overlay ready. Turn off if your phone shows a persistent 'displaying over other apps' notice.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(cur.prewarm, { v -> change { it.copy(prewarm = v) } })
+                }
                 Button({
                     if (Settings.canDrawOverlays(ctx)) FingerprintOverlayService.preview(ctx)
                     else Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
                 }, Modifier.fillMaxWidth()) { Text("Test animation now (real overlay)") }
                 OutlinedButton({
                     if (Settings.canDrawOverlays(ctx)) {
-                        FingerprintOverlayService.preview(ctx, 5000L)
-                        Toast.makeText(ctx, "Close the app now: animation in 5 s", Toast.LENGTH_LONG).show()
+                        FingerprintOverlayService.preview(ctx, 400L)
+                        ctx.findActivity()?.moveTaskToBack(true) // hide the app, effect plays on the home screen
                     } else {
                         Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
                     }
-                }, Modifier.fillMaxWidth()) { Text("Test in 5 s (close the app first)") }
+                }, Modifier.fillMaxWidth()) { Text("Test with app hidden") }
             }
         }
     }
@@ -258,4 +268,10 @@ private fun LabeledSlider(
         }
         Slider(value, onChange, valueRange = range)
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

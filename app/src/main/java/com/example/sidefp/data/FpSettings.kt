@@ -22,5 +22,7 @@ data class FpSettings(
     val opacity: Float = 0.9f,
     val trigger: TriggerMode = TriggerMode.BOTH,
     val lowPower: Boolean = false,
+    /** Keep an invisible overlay window attached so the effect starts instantly. */
+    val prewarm: Boolean = true,
     val serviceEnabled: Boolean = false
 )
