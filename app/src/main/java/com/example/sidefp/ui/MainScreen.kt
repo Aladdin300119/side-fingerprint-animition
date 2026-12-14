@@ -129,6 +129,14 @@ fun MainScreen(vm: SettingsViewModel) {
                     if (Settings.canDrawOverlays(ctx)) FingerprintOverlayService.preview(ctx)
                     else Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
                 }, Modifier.fillMaxWidth()) { Text("Test animation now (real overlay)") }
+                OutlinedButton({
+                    if (Settings.canDrawOverlays(ctx)) {
+                        FingerprintOverlayService.preview(ctx, 5000L)
+                        Toast.makeText(ctx, "Close the app now: animation in 5 s", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
+                    }
+                }, Modifier.fillMaxWidth()) { Text("Test in 5 s (close the app first)") }
             }
         }
     }

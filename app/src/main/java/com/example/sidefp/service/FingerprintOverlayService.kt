@@ -39,7 +39,6 @@ import com.example.sidefp.data.EdgeSide
 import com.example.sidefp.data.FpSettings
 import com.example.sidefp.data.SettingsRepository
 import com.example.sidefp.data.TriggerMode
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,30 +47,39 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * Foreground service that listens for SCREEN_ON / USER_PRESENT / SCREEN_OFF (these cannot be
+ * declared in the manifest, so they are registered dynamically) and shows a small,
+ * non-touchable TYPE_APPLICATION_OVERLAY window hugging the calibrated screen edge.
+ */
 class FingerprintOverlayService : Service() {
 
-    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var repo: SettingsRepository
     private lateinit var wm: WindowManager
     private var overlayView: ComposeView? = null
     private var owner: OverlayOwner? = null
     private var dismissJob: Job? = null
-    private var triggerJob: Job? = null
     private var receiverRegistered = false
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_ON -> trigger(TriggerMode.SCREEN_ON, force = false, delayMs = 120L)
-                Intent.ACTION_USER_PRESENT -> trigger(TriggerMode.UNLOCK, force = false, delayMs = 60L)
-                Intent.ACTION_SCREEN_OFF -> {
-                    triggerJob?.cancel()
-                    removeOverlay()
+                Intent.ACTION_SCREEN_ON -> {
+                    note("SCREEN_ON received")
+                    trigger(TriggerMode.SCREEN_ON, force = false)
                 }
+                Intent.ACTION_USER_PRESENT -> {
+                    note("USER_PRESENT (unlock) received")
+                    trigger(TriggerMode.UNLOCK, force = false)
+                }
+                Intent.ACTION_SCREEN_OFF -> removeOverlay()
             }
         }
     }
@@ -82,102 +90,80 @@ class FingerprintOverlayService : Service() {
         super.onCreate()
         repo = SettingsRepository(this)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        ensureForeground()
-        registerScreenReceiver()
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForeground()
-        registerScreenReceiver()
-        when (intent?.action) {
-            ACTION_STOP -> scope.launch {
-                repo.setServiceEnabled(false)
-                stopSelf()
-            }
-            ACTION_PREVIEW -> trigger(TriggerMode.BOTH, force = true, delayMs = 0L)
-        }
-        return START_STICKY
-    }
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        super.onTaskRemoved(rootIntent)
-        scope.launch {
-            val enabled = runCatching { repo.settings.first().serviceEnabled }.getOrDefault(false)
-            if (enabled) {
-                ensureForeground()
-                registerScreenReceiver()
-                start(applicationContext)
-            }
-        }
-    }
-
-    override fun onDestroy() {
-        triggerJob?.cancel()
-        unregisterScreenReceiver()
-        removeOverlay()
-        scope.cancel()
-        super.onDestroy()
-    }
-
-    private fun ensureForeground() {
         ServiceCompat.startForeground(
             this, NOTIF_ID, buildNotification(),
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         )
-    }
-
-    private fun registerScreenReceiver() {
-        if (receiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
         }
-        runCatching {
-            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            receiverRegistered = true
-        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        receiverRegistered = true
     }
 
-    private fun unregisterScreenReceiver() {
-        if (!receiverRegistered) return
-        runCatching { unregisterReceiver(receiver) }
-        receiverRegistered = false
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> scope.launch {
+                repo.setServiceEnabled(false)
+                stopSelf()
+            }
+            ACTION_PREVIEW -> trigger(
+                TriggerMode.BOTH, force = true,
+                delayMs = intent.getLongExtra(EXTRA_DELAY_MS, 0L)
+            )
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        if (receiverRegistered) {
+            unregisterReceiver(receiver)
+            receiverRegistered = false
+        }
+        removeOverlay()
+        scope.cancel() // no leaked coroutines
+        super.onDestroy()
     }
 
     private fun trigger(source: TriggerMode, force: Boolean, delayMs: Long = 0L) {
-        triggerJob?.cancel()
-        triggerJob = scope.launch {
+        scope.launch {
             if (delayMs > 0L) delay(delayMs)
             val s = repo.settings.first()
             val allowed = force || s.trigger == TriggerMode.BOTH || s.trigger == source
             if (allowed) {
-                showOverlay(s) {
-                    if (force && !s.serviceEnabled) stopSelf()
-                }
+                showOverlay(s) { if (force && !s.serviceEnabled) stopSelf() }
+            } else {
+                note("ignored: trigger mode is \"${s.trigger.label}\"")
             }
         }
     }
 
+    /** Shows the last event/result in the ongoing notification: on-phone diagnostics, no adb needed. */
+    private fun note(msg: String) {
+        val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIF_ID, buildNotification("$t  $msg"))
+    }
+
     private fun showOverlay(s: FpSettings, onDone: () -> Unit) {
-        if (!Settings.canDrawOverlays(this) ||
-            resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT
-        ) {
-            onDone()
-            return
+        // Overlays need the user-granted permission; we only support the natural portrait pose
+        // because the calibrated edge position is stored for portrait.
+        if (!Settings.canDrawOverlays(this)) {
+            note("skipped: overlay permission missing"); onDone(); return
+        }
+        if (resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) {
+            note("skipped: not portrait"); onDone(); return
         }
         removeOverlay()
 
         val density = resources.displayMetrics.density
         val radius = BASE_RADIUS_DP * density * s.scale
         val (sw, sh) = screenSize()
-        if (sw <= 0 || sh <= 0) {
-            onDone()
-            return
-        }
         val w = min((radius * Fx.EXTENT).roundToInt(), sw)
         val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
-        val durationMs = (s.style.baseDurationMs / s.speed).roundToInt().coerceAtLeast(150)
+        val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
 
         val lp = WindowManager.LayoutParams(
             w, h,
@@ -191,7 +177,7 @@ class FingerprintOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or (if (s.side == EdgeSide.LEFT) Gravity.START else Gravity.END)
             x = 0
-            y = (s.yFraction * sh - h / 2f).roundToInt()
+            y = (s.yFraction * sh - h / 2f).roundToInt() // centre of window == calibrated Y
             title = "FingerprintFx"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -221,13 +207,14 @@ class FingerprintOverlayService : Service() {
         }
         try {
             wm.addView(view, lp)
-        } catch (e: Exception) {
-            o.destroy()
-            onDone()
-            return
+        } catch (e: Exception) { // BadTokenException / permission revoked mid-flight
+            note("addView failed: ${e.javaClass.simpleName}")
+            o.destroy(); onDone(); return
         }
+        note("overlay shown (${s.style.label})")
         overlayView = view
         owner = o
+        // Safety net in case the animation callback never fires.
         dismissJob = scope.launch { delay(durationMs + 1500L); finish() }
     }
 
@@ -251,7 +238,7 @@ class FingerprintOverlayService : Service() {
             dm.widthPixels to dm.heightPixels
         }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(text: String = getString(R.string.notif_text)): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
@@ -267,7 +254,8 @@ class FingerprintOverlayService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(getString(R.string.notif_title))
-            .setContentText(getString(R.string.notif_text))
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .addAction(0, getString(R.string.notif_stop), stop)
             .setOngoing(true)
@@ -280,12 +268,15 @@ class FingerprintOverlayService : Service() {
         private const val NOTIF_ID = 42
         const val ACTION_STOP = "com.example.sidefp.STOP"
         const val ACTION_PREVIEW = "com.example.sidefp.PREVIEW"
+        const val EXTRA_DELAY_MS = "delay_ms"
 
         private fun intent(c: Context) = Intent(c, FingerprintOverlayService::class.java)
         fun start(c: Context) { ContextCompat.startForegroundService(c, intent(c)) }
         fun stop(c: Context) { c.stopService(intent(c)) }
-        fun preview(c: Context) {
-            ContextCompat.startForegroundService(c, intent(c).setAction(ACTION_PREVIEW))
+        fun preview(c: Context, delayMs: Long = 0L) {
+            ContextCompat.startForegroundService(
+                c, intent(c).setAction(ACTION_PREVIEW).putExtra(EXTRA_DELAY_MS, delayMs)
+            )
         }
     }
 }
