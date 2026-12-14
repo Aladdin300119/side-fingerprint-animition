@@ -51,11 +51,6 @@ import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * Foreground service that listens for SCREEN_ON / USER_PRESENT / SCREEN_OFF (these cannot be
- * declared in the manifest, so they are registered dynamically) and shows a small,
- * non-touchable TYPE_APPLICATION_OVERLAY window hugging the calibrated screen edge.
- */
 class FingerprintOverlayService : Service() {
 
     private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
@@ -303,12 +298,3 @@ private fun OverlayContent(s: FpSettings, radiusPx: Float, durationMs: Int, onFi
         s.opacity, s.lowPower, 0.5f, s.side, progress
     )
 }
-```[span_6](start_span)[span_6](end_span)
-
-### خطوات التطبيق والرفع والاختبار
-
-http://googleusercontent.com/lmdx_content/uGgRiyNyGoPEnWWLQhHReYYQdWyZneqVFJicECniNfeKcgnHxQyruHbZjivypmQrkkJFUDoQnPgcIEHPXrKRAqpoZYlUcPNhePhWZDsdEaGKidXjePygfsZsuwQuXSaDcjGEKHBgWIJWiClTEszVooSlMxQwunrDVlDlDfOPzdWpJeykoAMwJOwIBEqRtVAWQomIvSoImfyQyihBiqJtNNgfSniEQTasMJSPksGUEZXgrTsRXYdTcEBugQQKCNrajGiOzIYhMurrKFXQOzczrhADzcinYLkAgSvLFuroeTAFetrYodqYDjbMNsSMZlmWuzbZUVlxvTSuMsfREvrYoPjYHwWQWfMJESsFZaMmPnnqRGeULoxaHZPrxWYazKhwAsQmTWFaPEISIrsHEnJSFFnVVjbEzmvllkobLBdCKukwNRtEJMwbqPhXvwZwiHDADLwZkaatRbjJlQegprMjnpClLHceuNNSOAHuxSRhFIPTCZznZCwufrwbluQfFiIbIZjbEUMyaaEnTqxUFqMBHzkghUTcDTxKRDQCeGESDoLgWgJBPcamFGowxhwiiIkDvEkKjVxLBHFLEVPrYvGxFYJkUGYYKcaWFCFpDRhTDXnykgxdbRWduHnYLLhVweuTspkYkTbVDaAxblfEJDDVZDqliNKtcERuAKoYARpfpDkFMhaxnrzKvuxTaVqpcWVfxhaBkFgAywfivXbGxUwSYJusSjnDzLtoWwkPivyoEHTsVrgTDYyZxcsDWqepuCHpBSOCmVqLSwiFkpImwPDgRrIfZfsVgrzEKzwPnmXTZslRivVnChGyOGHtmuWKLGCoOrfSLjtgmoADjQacDRIAgaaWdYHidNbeNlapvvCjDniaRcpzqvZaFbHNSpzitfbMKYgBjLtyaHvOvwJHGEOKIduVCzTTKXPcxsMSDfsLRDssYIdqsAnEiGyukXGcvmKNOWkMeiYudtVvVxRdwiDhRDtpNqvfmBpPmdbvZWZbgRAkOFoSzPkQxudoBKvXJFAhTzfYEkIkTZdFneWUzihDQcGzmdGkwYGLMSOipvwMjkScOvCLDcFUqdiduVneoFXfdzutaqsIgihcFInZIOtNxxqTukuufcAFKRaxngragGWOVRHXQFhxklESFUoMWYasSxRlkkSHdGUkmSfNtIIwQSEEvnZhuPfNhLvDAQjSaFFLCbtirUONKxnKUUfWSkQlGlqkSKHFQzBgZPrnvmsNpZfUqsTcSQBXhsFxpAW230891
-
-> **ملاحظة:** ملف `AndroidManifest.xml` مضبوط مسبقاً بشكل سليم على `android:foregroundServiceType="specialUse"` والأذونات المطلوبة (`SYSTEM_ALERT_WINDOW`، `FOREGROUND_SERVICE`، `FOREGROUND_SERVICE_SPECIAL_USE`)، لذا لا يحتاج تغييراً[span_7](start_span)[span_7](end_span).
-
-http://googleusercontent.com/lmdx_content/iBaNyZimouATuXnwJqeGjvpFdAvFCFBOzGWNZqcXUDcplrrDmuijhREDItpvFdNlIcTTuodtRMyJQChUNgmqFmolGxRpwDMotbQxFqTQxdVutJzkfWxhnoIGBlUDYeUwDpQmZajvnlqbNaHGOvFUURdPZxWHyRvdXmDOshSYQZBJoEjbUnHPacQCnjARDKqToUNvZnRKoLfQrdYnhxCBcGlsbzIlzWUiwjhYTtcmsaHWaRHPZIuSKIXKOCrNnhoMQPkvmJePsqVGMkXMnERdYhLbXAF230892
