@@ -137,6 +137,8 @@ class FingerprintOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A null intent means the system re-created the service after the process was killed.
+        if (intent == null) note("service restarted by system (process was killed)")
         when (intent?.action) {
             ACTION_STOP -> scope.launch {
                 repo.setServiceEnabled(false)
@@ -148,6 +150,11 @@ class FingerprintOverlayService : Service() {
             )
         }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        note("app removed from recents, service still alive")
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -169,7 +176,10 @@ class FingerprintOverlayService : Service() {
             val s = cached ?: repo.settings.first()
             val allowed = force || s.trigger == TriggerMode.BOTH || s.trigger == source
             if (allowed) {
-                play(s) { if (force && !s.serviceEnabled) stopSelf() }
+                // Self-heal only when the keyguard is not expected to hide overlays.
+                play(s, heal = force || source == TriggerMode.UNLOCK) {
+                    if (force && !s.serviceEnabled) stopSelf()
+                }
             } else {
                 note("ignored: trigger mode is \"${s.trigger.label}\"")
             }
@@ -191,7 +201,7 @@ class FingerprintOverlayService : Service() {
 
     // ---------------------------------------------------------------- overlay
 
-    private fun play(s: FpSettings, onDone: () -> Unit) {
+    private fun play(s: FpSettings, heal: Boolean, retried: Boolean = false, onDone: () -> Unit) {
         if (!Settings.canDrawOverlays(this)) {
             note("skipped: overlay permission missing"); onDone(); return
         }
@@ -216,6 +226,17 @@ class FingerprintOverlayService : Service() {
         h.request.value = PlayRequest(id, s, radiusOf(s), durationMs) { h.view.post { finish() } }
         h.view.visibility = View.VISIBLE
         note("overlay shown (${s.style.label})")
+        if (heal && !retried) {
+            // If the warm window went stale (OEM hid/detached it), rebuild it fresh and replay once.
+            h.view.postDelayed({
+                val stale = !h.view.isAttachedToWindow || h.view.windowVisibility != View.VISIBLE
+                if (host === h && h.request.value?.id == id && stale) {
+                    note("warm window was stale, rebuilding")
+                    destroyHost()
+                    play(s, heal, retried = true, onDone = onDone)
+                }
+            }, 250L)
+        }
         // Safety net in case the animation callback never fires.
         dismissJob = scope.launch { delay(durationMs + 1500L); finish() }
     }
