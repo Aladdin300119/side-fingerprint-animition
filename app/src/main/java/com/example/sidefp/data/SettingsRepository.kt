@@ -30,7 +30,6 @@ class SettingsRepository(context: Context) {
             p[K.OPACITY] = s.opacity
             p[K.TRIGGER] = s.trigger.name
             p[K.LOW_POWER] = s.lowPower
-            p[K.PREWARM] = s.prewarm
             p[K.ENABLED] = s.serviceEnabled
         }
     }
@@ -51,7 +50,6 @@ class SettingsRepository(context: Context) {
             opacity = (this[K.OPACITY] ?: d.opacity).coerceIn(0.2f, 1f),
             trigger = enumOr(this[K.TRIGGER], d.trigger),
             lowPower = this[K.LOW_POWER] ?: d.lowPower,
-            prewarm = this[K.PREWARM] ?: d.prewarm,
             serviceEnabled = this[K.ENABLED] ?: d.serviceEnabled
         )
     }
@@ -69,7 +67,6 @@ class SettingsRepository(context: Context) {
         val OPACITY = floatPreferencesKey("opacity")
         val TRIGGER = stringPreferencesKey("trigger")
         val LOW_POWER = booleanPreferencesKey("low_power")
-        val PREWARM = booleanPreferencesKey("prewarm")
         val ENABLED = booleanPreferencesKey("service_enabled")
     }
 }
