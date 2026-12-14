@@ -39,6 +39,7 @@ import com.example.sidefp.data.EdgeSide
 import com.example.sidefp.data.FpSettings
 import com.example.sidefp.data.SettingsRepository
 import com.example.sidefp.data.TriggerMode
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,20 +58,25 @@ import kotlin.math.roundToInt
  */
 class FingerprintOverlayService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
     private lateinit var repo: SettingsRepository
     private lateinit var wm: WindowManager
     private var overlayView: ComposeView? = null
     private var owner: OverlayOwner? = null
     private var dismissJob: Job? = null
+    private var triggerJob: Job? = null
     private var receiverRegistered = false
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_ON -> trigger(TriggerMode.SCREEN_ON, force = false)
-                Intent.ACTION_USER_PRESENT -> trigger(TriggerMode.UNLOCK, force = false)
-                Intent.ACTION_SCREEN_OFF -> removeOverlay()
+                Intent.ACTION_SCREEN_ON -> trigger(TriggerMode.SCREEN_ON, force = false, delayMs = 120L)
+                Intent.ACTION_USER_PRESENT -> trigger(TriggerMode.UNLOCK, force = false, delayMs = 60L)
+                Intent.ACTION_SCREEN_OFF -> {
+                    triggerJob?.cancel()
+                    removeOverlay()
+                }
             }
         }
     }
@@ -81,64 +87,102 @@ class FingerprintOverlayService : Service() {
         super.onCreate()
         repo = SettingsRepository(this)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        ServiceCompat.startForeground(
-            this, NOTIF_ID, buildNotification(),
-            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        )
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
-        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        receiverRegistered = true
+        ensureForeground()
+        registerScreenReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForeground()
+        registerScreenReceiver()
         when (intent?.action) {
             ACTION_STOP -> scope.launch {
                 repo.setServiceEnabled(false)
                 stopSelf()
             }
-            ACTION_PREVIEW -> trigger(TriggerMode.BOTH, force = true)
+            ACTION_PREVIEW -> trigger(TriggerMode.BOTH, force = true, delayMs = 0L)
         }
         return START_STICKY
     }
 
-    override fun onDestroy() {
-        if (receiverRegistered) {
-            unregisterReceiver(receiver)
-            receiverRegistered = false
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        scope.launch {
+            val enabled = runCatching { repo.settings.first().serviceEnabled }.getOrDefault(false)
+            if (enabled) {
+                ensureForeground()
+                registerScreenReceiver()
+                start(applicationContext)
+            }
         }
+    }
+
+    override fun onDestroy() {
+        triggerJob?.cancel()
+        unregisterScreenReceiver()
         removeOverlay()
-        scope.cancel() // no leaked coroutines
+        scope.cancel()
         super.onDestroy()
     }
 
-    private fun trigger(source: TriggerMode, force: Boolean) {
-        scope.launch {
+    private fun ensureForeground() {
+        ServiceCompat.startForeground(
+            this, NOTIF_ID, buildNotification(),
+            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        )
+    }
+
+    private fun registerScreenReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!receiverRegistered) return
+        runCatching { unregisterReceiver(receiver) }
+        receiverRegistered = false
+    }
+
+    private fun trigger(source: TriggerMode, force: Boolean, delayMs: Long = 0L) {
+        triggerJob?.cancel()
+        triggerJob = scope.launch {
+            if (delayMs > 0L) delay(delayMs)
             val s = repo.settings.first()
             val allowed = force || s.trigger == TriggerMode.BOTH || s.trigger == source
-            if (allowed) showOverlay(s) { if (force && !s.serviceEnabled) stopSelf() }
+            if (allowed) {
+                showOverlay(s) {
+                    if (force && !s.serviceEnabled) stopSelf()
+                }
+            }
         }
     }
 
     private fun showOverlay(s: FpSettings, onDone: () -> Unit) {
-        // Overlays need the user-granted permission; we only support the natural portrait pose
-        // because the calibrated edge position is stored for portrait.
         if (!Settings.canDrawOverlays(this) ||
             resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT
         ) {
-            onDone(); return
+            onDone()
+            return
         }
         removeOverlay()
 
         val density = resources.displayMetrics.density
         val radius = BASE_RADIUS_DP * density * s.scale
         val (sw, sh) = screenSize()
+        if (sw <= 0 || sh <= 0) {
+            onDone()
+            return
+        }
         val w = min((radius * Fx.EXTENT).roundToInt(), sw)
         val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
-        val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
+        val durationMs = (s.style.baseDurationMs / s.speed).roundToInt().coerceAtLeast(150)
 
         val lp = WindowManager.LayoutParams(
             w, h,
@@ -152,7 +196,7 @@ class FingerprintOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or (if (s.side == EdgeSide.LEFT) Gravity.START else Gravity.END)
             x = 0
-            y = (s.yFraction * sh - h / 2f).roundToInt() // centre of window == calibrated Y
+            y = (s.yFraction * sh - h / 2f).roundToInt()
             title = "FingerprintFx"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -182,12 +226,13 @@ class FingerprintOverlayService : Service() {
         }
         try {
             wm.addView(view, lp)
-        } catch (e: Exception) { // BadTokenException / permission revoked mid-flight
-            o.destroy(); onDone(); return
+        } catch (e: Exception) {
+            o.destroy()
+            onDone()
+            return
         }
         overlayView = view
         owner = o
-        // Safety net in case the animation callback never fires.
         dismissJob = scope.launch { delay(durationMs + 1500L); finish() }
     }
 
@@ -258,3 +303,12 @@ private fun OverlayContent(s: FpSettings, radiusPx: Float, durationMs: Int, onFi
         s.opacity, s.lowPower, 0.5f, s.side, progress
     )
 }
+```[span_6](start_span)[span_6](end_span)
+
+### خطوات التطبيق والرفع والاختبار
+
+http://googleusercontent.com/lmdx_content/uGgRiyNyGoPEnWWLQhHReYYQdWyZneqVFJicECniNfeKcgnHxQyruHbZjivypmQrkkJFUDoQnPgcIEHPXrKRAqpoZYlUcPNhePhWZDsdEaGKidXjePygfsZsuwQuXSaDcjGEKHBgWIJWiClTEszVooSlMxQwunrDVlDlDfOPzdWpJeykoAMwJOwIBEqRtVAWQomIvSoImfyQyihBiqJtNNgfSniEQTasMJSPksGUEZXgrTsRXYdTcEBugQQKCNrajGiOzIYhMurrKFXQOzczrhADzcinYLkAgSvLFuroeTAFetrYodqYDjbMNsSMZlmWuzbZUVlxvTSuMsfREvrYoPjYHwWQWfMJESsFZaMmPnnqRGeULoxaHZPrxWYazKhwAsQmTWFaPEISIrsHEnJSFFnVVjbEzmvllkobLBdCKukwNRtEJMwbqPhXvwZwiHDADLwZkaatRbjJlQegprMjnpClLHceuNNSOAHuxSRhFIPTCZznZCwufrwbluQfFiIbIZjbEUMyaaEnTqxUFqMBHzkghUTcDTxKRDQCeGESDoLgWgJBPcamFGowxhwiiIkDvEkKjVxLBHFLEVPrYvGxFYJkUGYYKcaWFCFpDRhTDXnykgxdbRWduHnYLLhVweuTspkYkTbVDaAxblfEJDDVZDqliNKtcERuAKoYARpfpDkFMhaxnrzKvuxTaVqpcWVfxhaBkFgAywfivXbGxUwSYJusSjnDzLtoWwkPivyoEHTsVrgTDYyZxcsDWqepuCHpBSOCmVqLSwiFkpImwPDgRrIfZfsVgrzEKzwPnmXTZslRivVnChGyOGHtmuWKLGCoOrfSLjtgmoADjQacDRIAgaaWdYHidNbeNlapvvCjDniaRcpzqvZaFbHNSpzitfbMKYgBjLtyaHvOvwJHGEOKIduVCzTTKXPcxsMSDfsLRDssYIdqsAnEiGyukXGcvmKNOWkMeiYudtVvVxRdwiDhRDtpNqvfmBpPmdbvZWZbgRAkOFoSzPkQxudoBKvXJFAhTzfYEkIkTZdFneWUzihDQcGzmdGkwYGLMSOipvwMjkScOvCLDcFUqdiduVneoFXfdzutaqsIgihcFInZIOtNxxqTukuufcAFKRaxngragGWOVRHXQFhxklESFUoMWYasSxRlkkSHdGUkmSfNtIIwQSEEvnZhuPfNhLvDAQjSaFFLCbtirUONKxnKUUfWSkQlGlqkSKHFQzBgZPrnvmsNpZfUqsTcSQBXhsFxpAW230891
+
+> **ملاحظة:** ملف `AndroidManifest.xml` مضبوط مسبقاً بشكل سليم على `android:foregroundServiceType="specialUse"` والأذونات المطلوبة (`SYSTEM_ALERT_WINDOW`، `FOREGROUND_SERVICE`، `FOREGROUND_SERVICE_SPECIAL_USE`)، لذا لا يحتاج تغييراً[span_7](start_span)[span_7](end_span).
+
+http://googleusercontent.com/lmdx_content/iBaNyZimouATuXnwJqeGjvpFdAvFCFBOzGWNZqcXUDcplrrDmuijhREDItpvFdNlIcTTuodtRMyJQChUNgmqFmolGxRpwDMotbQxFqTQxdVutJzkfWxhnoIGBlUDYeUwDpQmZajvnlqbNaHGOvFUURdPZxWHyRvdXmDOshSYQZBJoEjbUnHPacQCnjARDKqToUNvZnRKoLfQrdYnhxCBcGlsbzIlzWUiwjhYTtcmsaHWaRHPZIuSKIXKOCrNnhoMQPkvmJePsqVGMkXMnERdYhLbXAF230892
