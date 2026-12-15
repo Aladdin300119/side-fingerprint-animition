@@ -97,8 +97,8 @@ class OverlayEngine(
                 return@launch
             }
             val s = cached ?: repo.settings.first()
-            val allowed = force || s.trigger == TriggerMode.BOTH || s.trigger == source
-            if (allowed) show(s) { onDone(s) } else note("ignored: trigger mode is \"${s.trigger.label}\"")
+            val allowed = force || (s.enabled && (s.trigger == TriggerMode.BOTH || s.trigger == source))
+            if (allowed) show(s) { onDone(s) } else note(if (!s.enabled) "ignored: effects are switched off" else "ignored: trigger mode is ${s.trigger.name}")
         }
     }
 

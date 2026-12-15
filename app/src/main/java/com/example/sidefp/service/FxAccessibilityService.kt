@@ -1,7 +1,10 @@
 package com.example.sidefp.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +33,16 @@ class FxAccessibilityService : AccessibilityService() {
             note = { Diagnostics.post("[a11y] $it") }
         ).also { it.start() }
         Diagnostics.post("[a11y] service connected")
+        if (awaitingReturn) {
+            // The user just enabled us from the setup guide: bring the app back to the front.
+            awaitingReturn = false
+            runCatching {
+                startActivity(
+                    Intent(this, com.example.sidefp.MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                )
+            }
+        }
     }
 
     fun preview(delayMs: Long) {
@@ -59,5 +72,17 @@ class FxAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile var instance: FxAccessibilityService? = null
         val running: Boolean get() = instance != null
+
+        /** Set by the setup guide right before opening system settings. */
+        @Volatile var awaitingReturn = false
+
+        /** True when the service is connected or switched on in system settings. */
+        fun isEnabled(ctx: Context): Boolean {
+            if (running) return true
+            val list = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                ?: return false
+            val me = ComponentName(ctx, FxAccessibilityService::class.java)
+            return list.split(':').any { ComponentName.unflattenFromString(it) == me }
+        }
     }
 }

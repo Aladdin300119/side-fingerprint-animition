@@ -7,5 +7,6 @@ enum class AnimStyle(val label: String, val baseDurationMs: Int, val painter: An
     HEX_ORBIT("Hex Orbit", 1500, HexOrbitPainter),
     LASER_SWEEP("Laser Sweep", 1700, LaserSweepPainter),
     SUPERNOVA("Supernova", 1300, SupernovaPainter),
-    AURORA_WAVE("Aurora Wave", 1700, AuroraWavePainter)
+    AURORA_WAVE("Aurora Wave", 1700, AuroraWavePainter),
+    WATER_DROP("Water Drop", 1900, WaterDropPainter)
 }

@@ -302,3 +302,77 @@ object AuroraWavePainter : AnimationPainter {
         }
     }
 }
+
+/**
+ * 8. Water drop: a bead swells at the button, bursts into glassy ripples with bright crests and
+ * glints, and throws ballistic splash droplets that fall with a little gravity.
+ */
+object WaterDropPainter : AnimationPainter {
+    override fun draw(scope: DrawScope, t: Float, f: Frame) {
+        with(scope) {
+            // 1. bead
+            val beadIn = Fx.window(t, 0f, 0.16f)
+            val beadOut = 1f - Fx.window(t, 0.16f, 0.3f)
+            val br = f.radius * (0.03f + 0.07f * Fx.easeOut(beadIn)) * beadOut
+            if (t < 0.3f && br > 1f) {
+                drawCircle(
+                    Brush.radialGradient(listOf(f.white(0.95f), f.a(0.6f), f.a(0.15f)), f.center, br),
+                    br, f.center
+                )
+            }
+            // 2. ripples
+            for (k in 0 until 3) {
+                val start = 0.12f + k * 0.12f
+                val local = Fx.window(t, start, start + 0.72f)
+                if (local <= 0f || local >= 1f) continue
+                val r = f.radius * 1.15f * Fx.easeOut(local)
+                val damp = 1f - local
+                if (!f.light) {
+                    val band = f.radius * 0.16f
+                    val outer = r + band * 0.5f
+                    val s1 = ((r - band) / outer).coerceIn(0f, 0.98f)
+                    val s2 = (r / outer).coerceIn(s1, 0.99f)
+                    drawCircle(
+                        Brush.radialGradient(
+                            0f to f.a(0f), s1 to f.a(0f), s2 to f.a(0.35f * damp), 1f to f.a(0f),
+                            center = f.center, radius = outer
+                        ),
+                        outer, f.center
+                    )
+                    if (r > 4f) {
+                        drawArc(
+                            color = f.white(0.8f * damp),
+                            startAngle = if (f.dir > 0f) -55f else 205f,
+                            sweepAngle = 26f,
+                            useCenter = false,
+                            topLeft = Offset(f.center.x - r, f.center.y - r),
+                            size = Size(r * 2f, r * 2f),
+                            style = Stroke(f.radius * 0.012f + 1f, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+                drawCircle(f.white(0.7f * damp), r, f.center, style = Stroke(f.radius * 0.006f + 1f))
+            }
+            // 3. splash droplets (ballistic arcs)
+            val tau = Fx.window(t, 0.12f, 1f)
+            if (tau > 0f) {
+                val e = Fx.easeOut(tau)
+                for (i in 0 until f.count(14)) {
+                    val life = 1f - Fx.window(t, 0.55f + 0.3f * Fx.hash(i, 3), 1f)
+                    if (life <= 0f) continue
+                    val rel = (Fx.hash(i, 1) - 0.5f) * PIF * 1.1f
+                    val sp = 0.35f + 0.6f * Fx.hash(i, 2)
+                    val pos = Offset(
+                        f.center.x + f.dir * cos(rel) * sp * f.radius * e,
+                        f.center.y + sin(rel) * sp * f.radius * e + 0.22f * f.radius * tau * tau
+                    )
+                    val r = f.radius * 0.022f * (0.6f + Fx.hash(i, 4)) * (1f - 0.5f * tau)
+                    drawCircle(
+                        Brush.radialGradient(listOf(f.white(0.95f * life), f.a(0.6f * life), f.a(0.1f * life)), pos, r),
+                        r, pos
+                    )
+                }
+            }
+        }
+    }
+}

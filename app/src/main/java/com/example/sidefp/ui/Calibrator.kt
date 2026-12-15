@@ -5,13 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,15 +25,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.padding
+import com.example.sidefp.R
 import com.example.sidefp.anim.BASE_RADIUS_DP
 import com.example.sidefp.anim.FingerprintCanvas
 import com.example.sidefp.anim.rememberAnimationProgress
@@ -48,11 +52,16 @@ private fun calibrate(o: Offset, size: IntSize, update: ((FpSettings) -> FpSetti
 }
 
 /**
- * Phone silhouette with a looping live preview. Drag or tap anywhere on it: Y follows the finger
- * and the marker snaps to whichever edge is closer.
+ * Phone silhouette with a looping live preview. When [interactive], drag or tap anywhere: Y follows
+ * the finger and the marker snaps to whichever edge is closer.
  */
 @Composable
-fun PhoneCalibrator(s: FpSettings, onChange: ((FpSettings) -> FpSettings) -> Unit) {
+fun PhoneCalibrator(
+    s: FpSettings,
+    onChange: ((FpSettings) -> FpSettings) -> Unit,
+    height: Dp = 400.dp,
+    interactive: Boolean = true
+) {
     val cfg = LocalConfiguration.current
     val density = LocalDensity.current
     val realHeightPx = LocalContext.current.resources.displayMetrics.heightPixels
@@ -65,23 +74,31 @@ fun PhoneCalibrator(s: FpSettings, onChange: ((FpSettings) -> FpSettings) -> Uni
         loop = true,
         capFps30 = s.capFps30
     )
+    val gestures = if (interactive) {
+        Modifier
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { calibrate(it, size, update) },
+                    onDrag = { change, _ -> change.consume(); calibrate(change.position, size, update) }
+                )
+            }
+            .pointerInput(Unit) { detectTapGestures { calibrate(it, size, update) } }
+    } else Modifier
 
     Column {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             BoxWithConstraints(
                 Modifier
-                    .height(400.dp)
+                    .height(height)
                     .aspectRatio(9f / 19.5f)
                     .clip(shape)
                     .background(Color(0xFF080B10))
-                    .border(2.dp, MaterialTheme.colorScheme.outline, shape)
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = { calibrate(it, size, update) },
-                            onDrag = { change, _ -> change.consume(); calibrate(change.position, size, update) }
-                        )
-                    }
-                    .pointerInput(Unit) { detectTapGestures { calibrate(it, size, update) } }
+                    .border(
+                        1.5.dp,
+                        Brush.linearGradient(listOf(Color.White.copy(0.7f), Color.White.copy(0.08f), Color.White.copy(0.35f))),
+                        shape
+                    )
+                    .then(gestures)
             ) {
                 // Scale the effect by (mock width / real screen width) so it looks like the real thing.
                 val radiusPx = with(density) {
@@ -105,10 +122,17 @@ fun PhoneCalibrator(s: FpSettings, onChange: ((FpSettings) -> FpSettings) -> Uni
                 }
             }
         }
-        Text(
-            "Y = ${"%.1f".format(s.yFraction * 100)}% from top  (≈ ${(s.yFraction * realHeightPx).roundToInt()} px)  ·  ${s.side.label}",
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-        )
+        if (interactive) {
+            Text(
+                stringResource(
+                    R.string.pos_readout,
+                    "%.1f%%".format(s.yFraction * 100),
+                    (s.yFraction * realHeightPx).roundToInt(),
+                    stringResource(s.side.labelRes)
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+            )
+        }
     }
 }

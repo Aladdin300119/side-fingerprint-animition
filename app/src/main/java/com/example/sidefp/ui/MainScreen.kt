@@ -1,15 +1,10 @@
 package com.example.sidefp.ui
 
-import android.Manifest
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,49 +12,44 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.sidefp.R
 import com.example.sidefp.anim.AnimStyle
 import com.example.sidefp.data.EdgeSide
 import com.example.sidefp.data.FpSettings
@@ -70,278 +60,258 @@ import com.example.sidefp.service.FingerprintOverlayService
 import com.example.sidefp.service.FxAccessibilityService
 import kotlin.math.roundToInt
 
-private typealias Change = ((FpSettings) -> FpSettings) -> Unit
+internal typealias Change = ((FpSettings) -> FpSettings) -> Unit
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(vm: SettingsViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val cur = state
-    val ctx = LocalContext.current
-    Scaffold(topBar = { TopAppBar(title = { Text("Side Fingerprint FX") }) }) { pad ->
-        if (cur == null) {
-            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            return@Scaffold
-        }
-        val change: Change = { t -> vm.update(t) }
-        Column(
-            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            AccessibilityCard()
-            ServiceCard(cur, change)
+    val dark = resolveDark(cur?.themeMode ?: ThemeMode.SYSTEM)
+    var tab by rememberSaveable { mutableIntStateOf(0) }
 
-            SectionCard("Position & live preview") {
-                PhoneCalibrator(cur, change)
-                Text("Drag on the phone to match your side fingerprint button.", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EdgeSide.entries.forEach { side ->
-                        FilterChip(cur.side == side, { change { it.copy(side = side) } }, { Text(side.label) })
+    CompositionLocalProvider(
+        LocalGlassDark provides dark,
+        LocalContentColor provides MaterialTheme.colorScheme.onBackground
+    ) {
+        GlassBackground {
+            if (cur == null) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            } else {
+                val change: Change = { t -> vm.update(t) }
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    Text(
+                        stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+                    )
+                    Box(Modifier.weight(1f)) {
+                        key(tab) {
+                            Column(
+                                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                when (tab) {
+                                    0 -> HomeTab(cur, change)
+                                    1 -> StyleTab(cur, change)
+                                    2 -> PositionTab(cur, change)
+                                    else -> SettingsTab(vm, cur, change)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ change { it.copy(yFraction = (it.yFraction - 0.002f).coerceIn(0.02f, 0.98f)) } }) { Text("▲ Nudge up") }
-                    OutlinedButton({ change { it.copy(yFraction = (it.yFraction + 0.002f).coerceIn(0.02f, 0.98f)) } }) { Text("▼ Nudge down") }
-                }
-                Text("Direction", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Inward" to 0f, "Up" to -60f, "Down" to 60f).forEach { (label, deg) ->
-                        FilterChip(cur.aimDeg == deg, { change { it.copy(aimDeg = deg) } }, { Text(label) })
-                    }
-                }
-                LabeledSlider("Aim angle", cur.aimDeg, -90f..90f, "${cur.aimDeg.roundToInt()}°") { v -> change { it.copy(aimDeg = v) } }
-                LabeledSlider("Spread", cur.spread, 0.3f..1f, "${(cur.spread * 100).roundToInt()}%") { v -> change { it.copy(spread = v) } }
-            }
-
-            SectionCard("Animation style") {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AnimStyle.entries.forEach { st ->
-                        FilterChip(cur.style == st, { change { it.copy(style = st) } }, { Text(st.label) })
-                    }
+                    GlassNavBar(tab) { tab = it }
                 }
             }
-
-            SectionCard("Color") { ColorSection(cur, change) }
-
-            SectionCard("Tuning") {
-                LabeledSlider("Size", cur.scale, 0.5f..2f, "${(cur.scale * 100).roundToInt()}%") { v -> change { it.copy(scale = v) } }
-                LabeledSlider("Speed", cur.speed, 0.5f..2f, "${"%.1f".format(cur.speed)}×") { v -> change { it.copy(speed = v) } }
-                LabeledSlider("Opacity", cur.opacity, 0.2f..1f, "${(cur.opacity * 100).roundToInt()}%") { v -> change { it.copy(opacity = v) } }
-            }
-
-            SectionCard("Trigger & power") {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TriggerMode.entries.forEach { m ->
-                        FilterChip(cur.trigger == m, { change { it.copy(trigger = m) } }, { Text(m.label) })
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Light effects")
-                        Text("Fewer particles, no glow passes. Smoother at full refresh rate", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(cur.lightEffects, { v -> change { it.copy(lightEffects = v) } })
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Limit to 30 fps")
-                        Text("Saves the most battery, looks less smooth", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(cur.capFps30, { v -> change { it.copy(capFps30 = v) } })
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Smart power")
-                        Text("Auto-lighten when Battery Saver is on, or battery is 15% or less and unplugged", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(cur.smartPower, { v -> change { it.copy(smartPower = v) } })
-                }
-                Button({
-                    if (Settings.canDrawOverlays(ctx) || FxAccessibilityService.running) FingerprintOverlayService.preview(ctx)
-                    else Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
-                }, Modifier.fillMaxWidth()) { Text("Test animation now (real overlay)") }
-                OutlinedButton({
-                    if (Settings.canDrawOverlays(ctx) || FxAccessibilityService.running) {
-                        FingerprintOverlayService.preview(ctx, 100L)
-                        ctx.findActivity()?.moveTaskToBack(true) // hide the app, effect plays on the home screen
-                    } else {
-                        Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
-                    }
-                }, Modifier.fillMaxWidth()) { Text("Test with app hidden") }
-            }
-
-            AppearanceCard(cur, change)
-            PresetsCard(vm)
         }
     }
 }
 
-@Composable
-private fun ServiceCard(s: FpSettings, change: Change) {
-    val ctx = LocalContext.current
-    var tick by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
-    val overlayOk = remember(tick) { Settings.canDrawOverlays(ctx) }
-    val notifOk = remember(tick) {
-        Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    }
-    val batteryOk = remember(tick) {
-        ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
-    }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+// ------------------------------------------------------------------------------------ Home
 
-    SectionCard("Service & permissions") {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Enable fingerprint effects")
-                Text("Runs a foreground service listening for wake/unlock", style = MaterialTheme.typography.bodySmall)
-            }
-            Switch(s.serviceEnabled, { on ->
-                if (on) {
-                    if (!overlayOk) {
-                        Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
-                    } else {
-                        change { it.copy(serviceEnabled = true) }
-                        FingerprintOverlayService.start(ctx)
-                    }
-                } else {
-                    change { it.copy(serviceEnabled = false) }
-                    FingerprintOverlayService.stop(ctx)
-                }
-            })
-        }
-        PermRow("Display over other apps", overlayOk) {
-            ctx.startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            PermRow("Notifications (service indicator)", notifOk) {
-                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+@Composable
+private fun HomeTab(cur: FpSettings, change: Change) {
+    val ctx = LocalContext.current
+    val last by Diagnostics.last.collectAsStateWithLifecycle()
+    val needMode = stringResource(R.string.toast_need_mode)
+
+    SetupCard()
+
+    GlassCard {
+        GlassSwitchRow(
+            stringResource(R.string.home_effects), stringResource(R.string.home_effects_desc), cur.enabled
+        ) { on ->
+            val access = FxAccessibilityService.isEnabled(ctx)
+            val overlay = Settings.canDrawOverlays(ctx)
+            val needService = on && !access && overlay
+            change { it.copy(enabled = on, serviceEnabled = needService) }
+            when {
+                needService -> FingerprintOverlayService.start(ctx)
+                !on -> FingerprintOverlayService.stop(ctx)
+                !access && !overlay -> Toast.makeText(ctx, needMode, Toast.LENGTH_SHORT).show()
             }
         }
-        PermRow("Unrestricted battery (recommended on OEM skins)", batteryOk) {
-            ctx.startActivity(
-                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+        GlassButton(stringResource(R.string.btn_test), Modifier.fillMaxWidth(), primary = true) {
+            if (canPlay(ctx)) FingerprintOverlayService.preview(ctx)
+            else Toast.makeText(ctx, needMode, Toast.LENGTH_SHORT).show()
         }
+        GlassButton(stringResource(R.string.btn_test_hidden), Modifier.fillMaxWidth()) {
+            if (canPlay(ctx)) {
+                FingerprintOverlayService.preview(ctx, 100L)
+                ctx.findActivity()?.moveTaskToBack(true) // effect plays over the home screen
+            } else {
+                Toast.makeText(ctx, needMode, Toast.LENGTH_SHORT).show()
+            }
+        }
+        Text(stringResource(R.string.last_event, last), style = MaterialTheme.typography.labelMedium)
     }
 }
 
+private fun canPlay(ctx: Context) = Settings.canDrawOverlays(ctx) || FxAccessibilityService.running
+
+// ------------------------------------------------------------------------------------ Style
+
 @Composable
-private fun PermRow(label: String, granted: Boolean, onFix: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        if (granted) Text("✓ OK", color = MaterialTheme.colorScheme.primary)
-        else TextButton(onFix) { Text("Fix") }
+private fun StyleTab(cur: FpSettings, change: Change) {
+    GlassCard { PhoneCalibrator(cur, change, height = 300.dp, interactive = false) }
+
+    GlassCard(stringResource(R.string.style_animation)) {
+        ChipFlow {
+            AnimStyle.entries.forEach { st ->
+                GlassChip(cur.style == st, st.label) { change { it.copy(style = st) } }
+            }
+        }
+    }
+
+    GlassCard(stringResource(R.string.style_color)) { ColorSection(cur, change) }
+
+    GlassCard(stringResource(R.string.dir_title)) {
+        ChipFlow {
+            listOf(R.string.dir_inward to 0f, R.string.dir_up to -60f, R.string.dir_down to 60f).forEach { (res, deg) ->
+                GlassChip(cur.aimDeg == deg, stringResource(res)) { change { it.copy(aimDeg = deg) } }
+            }
+        }
+        GlassSlider(stringResource(R.string.aim_angle), cur.aimDeg, -90f..90f, "${cur.aimDeg.roundToInt()}°") { v ->
+            change { it.copy(aimDeg = v) }
+        }
+        GlassSlider(stringResource(R.string.spread), cur.spread, 0.3f..1f, "${(cur.spread * 100).roundToInt()}%") { v ->
+            change { it.copy(spread = v) }
+        }
+    }
+
+    GlassCard(stringResource(R.string.style_tuning)) {
+        GlassSlider(stringResource(R.string.size), cur.scale, 0.5f..2f, "${(cur.scale * 100).roundToInt()}%") { v ->
+            change { it.copy(scale = v) }
+        }
+        GlassSlider(stringResource(R.string.speed), cur.speed, 0.5f..2f, "${"%.1f".format(cur.speed)}×") { v ->
+            change { it.copy(speed = v) }
+        }
+        GlassSlider(stringResource(R.string.opacity), cur.opacity, 0.2f..1f, "${(cur.opacity * 100).roundToInt()}%") { v ->
+            change { it.copy(opacity = v) }
+        }
     }
 }
 
 @Composable
 private fun ColorSection(s: FpSettings, change: Change) {
     val hsv = remember(s.colorArgb) { FloatArray(3).also { AndroidColor.colorToHSV(s.colorArgb, it) } }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        AccentPresets.forEach { (_, c) ->
+    ChipFlow {
+        AccentPresets.forEach { c ->
             val selected = c == s.colorArgb
             Box(
-                Modifier.size(40.dp).clip(CircleShape).background(Color(c))
+                Modifier.size(38.dp).clip(CircleShape).background(Color(c))
                     .border(
                         if (selected) 3.dp else 1.dp,
-                        if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                        if (selected) MaterialTheme.colorScheme.onBackground else Color.White.copy(0.5f),
                         CircleShape
                     )
                     .clickable { change { it.copy(colorArgb = c) } }
             )
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(28.dp).clip(CircleShape).background(Color(s.colorArgb)))
-        Text("  Custom color", style = MaterialTheme.typography.labelLarge)
-    }
-    LabeledSlider("Hue", hsv[0], 0f..360f, "${hsv[0].roundToInt()}°") { h ->
+    var hex by remember(s.colorArgb) { mutableStateOf("%06X".format(s.colorArgb and 0xFFFFFF)) }
+    OutlinedTextField(
+        hex,
+        { v ->
+            val clean = v.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
+            hex = clean
+            if (clean.length == 6) change { it.copy(colorArgb = 0xFF000000.toInt() or clean.toInt(16)) }
+        },
+        Modifier.fillMaxWidth(),
+        singleLine = true,
+        prefix = { Text("#") },
+        label = { Text(stringResource(R.string.hex_label)) }
+    )
+    GlassSlider(stringResource(R.string.hue), hsv[0], 0f..360f, "${hsv[0].roundToInt()}°") { h ->
         change { it.copy(colorArgb = AndroidColor.HSVToColor(floatArrayOf(h, hsv[1], hsv[2]))) }
     }
-    LabeledSlider("Saturation", hsv[1], 0f..1f, "${(hsv[1] * 100).roundToInt()}%") { v ->
+    GlassSlider(stringResource(R.string.saturation), hsv[1], 0f..1f, "${(hsv[1] * 100).roundToInt()}%") { v ->
         change { it.copy(colorArgb = AndroidColor.HSVToColor(floatArrayOf(hsv[0], v, hsv[2]))) }
     }
-    LabeledSlider("Brightness", hsv[2], 0.3f..1f, "${(hsv[2] * 100).roundToInt()}%") { v ->
+    GlassSlider(stringResource(R.string.brightness), hsv[2], 0.3f..1f, "${(hsv[2] * 100).roundToInt()}%") { v ->
         change { it.copy(colorArgb = AndroidColor.HSVToColor(floatArrayOf(hsv[0], hsv[1], v))) }
     }
 }
 
+// ------------------------------------------------------------------------------------ Position
+
 @Composable
-private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
+private fun PositionTab(cur: FpSettings, change: Change) {
+    GlassCard(stringResource(R.string.pos_title)) {
+        Text(stringResource(R.string.pos_hint), style = MaterialTheme.typography.bodySmall)
+        PhoneCalibrator(cur, change, height = 430.dp, interactive = true)
+        ChipFlow {
+            EdgeSide.entries.forEach { side ->
+                GlassChip(cur.side == side, stringResource(side.labelRes)) { change { it.copy(side = side) } }
+            }
         }
-    }
-}
-
-@Composable
-private fun LabeledSlider(
-    label: String, value: Float, range: ClosedFloatingPointRange<Float>, text: String, onChange: (Float) -> Unit
-) {
-    Column {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(text, style = MaterialTheme.typography.bodyMedium)
-        }
-        Slider(value, onChange, valueRange = range)
-    }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-@Composable
-private fun AccessibilityCard() {
-    val ctx = LocalContext.current
-    var tick by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
-    val on = remember(tick) { FxAccessibilityService.running }
-    val last by Diagnostics.last.collectAsStateWithLifecycle()
-    SectionCard("Accessibility mode (recommended)") {
-        Text(
-            "More reliable when the app is closed, and on many phones the effect can appear above the lock screen. " +
-                "It only draws the animation; it never reads your screen.",
-            style = MaterialTheme.typography.bodySmall
-        )
-        PermRow("Accessibility service", on) {
-            ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
-        Text(
-            "If the switch is greyed out: Settings > Apps > Side Fingerprint FX > ⋮ > Allow restricted settings.",
-            style = MaterialTheme.typography.bodySmall
-        )
-        Text("Last event: $last", style = MaterialTheme.typography.labelMedium)
-    }
-}
-
-@Composable
-private fun AppearanceCard(cur: FpSettings, change: Change) {
-    SectionCard("Appearance") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassButton(stringResource(R.string.nudge_up), Modifier.weight(1f)) {
+                change { it.copy(yFraction = (it.yFraction - 0.002f).coerceIn(0.02f, 0.98f)) }
+            }
+            GlassButton(stringResource(R.string.nudge_down), Modifier.weight(1f)) {
+                change { it.copy(yFraction = (it.yFraction + 0.002f).coerceIn(0.02f, 0.98f)) }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------ Settings
+
+@Composable
+private fun SettingsTab(vm: SettingsViewModel, cur: FpSettings, change: Change) {
+    val ctx = LocalContext.current
+
+    GlassCard(stringResource(R.string.trig_title)) {
+        ChipFlow {
+            TriggerMode.entries.forEach { m ->
+                GlassChip(cur.trigger == m, stringResource(m.labelRes)) { change { it.copy(trigger = m) } }
+            }
+        }
+    }
+
+    GlassCard(stringResource(R.string.perf_title)) {
+        GlassSwitchRow(stringResource(R.string.light_title), stringResource(R.string.light_desc), cur.lightEffects) { v ->
+            change { it.copy(lightEffects = v) }
+        }
+        GlassSwitchRow(stringResource(R.string.fps_title), stringResource(R.string.fps_desc), cur.capFps30) { v ->
+            change { it.copy(capFps30 = v) }
+        }
+        GlassSwitchRow(stringResource(R.string.smart_title), stringResource(R.string.smart_desc), cur.smartPower) { v ->
+            change { it.copy(smartPower = v) }
+        }
+    }
+
+    GlassCard(stringResource(R.string.appearance_title)) {
+        ChipFlow {
             ThemeMode.entries.forEach { m ->
-                FilterChip(cur.themeMode == m, { change { it.copy(themeMode = m) } }, { Text(m.label) })
+                GlassChip(cur.themeMode == m, stringResource(m.labelRes)) { change { it.copy(themeMode = m) } }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Dynamic color")
-                    Text("Match the app colors to your wallpaper", style = MaterialTheme.typography.bodySmall)
-                }
-                Switch(cur.dynamicColor, { v -> change { it.copy(dynamicColor = v) } })
+            GlassSwitchRow(stringResource(R.string.dynamic_title), stringResource(R.string.dynamic_desc), cur.dynamicColor) { v ->
+                change { it.copy(dynamicColor = v) }
             }
         }
     }
+
+    GlassCard(stringResource(R.string.lang_title)) {
+        Text(stringResource(R.string.lang_desc), style = MaterialTheme.typography.bodySmall)
+        GlassButton(stringResource(R.string.lang_btn)) { openLanguageSettings(ctx) }
+    }
+
+    PresetsCard(vm)
+}
+
+private fun openLanguageSettings(ctx: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= 33) {
+        Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+    } else {
+        Intent(Settings.ACTION_LOCALE_SETTINGS)
+    }
+    runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
 @Composable
@@ -349,6 +319,10 @@ private fun PresetsCard(vm: SettingsViewModel) {
     val ctx = LocalContext.current
     val presets by vm.presets.collectAsStateWithLifecycle()
     var name by remember { mutableStateOf("") }
+    val saved = stringResource(R.string.backup_saved)
+    val failed = stringResource(R.string.backup_failed)
+    val restored = stringResource(R.string.backup_restored)
+    val invalid = stringResource(R.string.backup_invalid)
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
@@ -357,7 +331,7 @@ private fun PresetsCard(vm: SettingsViewModel) {
                 ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
                     ?: error("no stream")
             }.isSuccess
-            Toast.makeText(ctx, if (ok) "Backup saved" else "Export failed", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, if (ok) saved else failed, Toast.LENGTH_SHORT).show()
         }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -366,34 +340,43 @@ private fun PresetsCard(vm: SettingsViewModel) {
                 ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
             }.getOrNull()
             val ok = text != null && vm.importText(text)
-            Toast.makeText(ctx, if (ok) "Backup restored" else "Not a valid backup file", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, if (ok) restored else invalid, Toast.LENGTH_SHORT).show()
         }
     }
 
-    SectionCard("Presets & backup") {
+    GlassCard(stringResource(R.string.presets_title)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 name, { name = it.take(24) }, Modifier.weight(1f),
-                singleLine = true, label = { Text("Preset name") }
+                singleLine = true, label = { Text(stringResource(R.string.preset_name)) }
             )
-            Button({ vm.savePreset(name); name = "" }, enabled = name.isNotBlank()) { Text("Save") }
+            GlassButton(stringResource(R.string.btn_save), primary = true, enabled = name.isNotBlank()) {
+                vm.savePreset(name); name = ""
+            }
         }
         if (presets.isEmpty()) {
-            Text("No presets yet. Save your current look with a name.", style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.presets_empty), style = MaterialTheme.typography.bodySmall)
         }
         presets.forEach { p ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(p.name, Modifier.weight(1f))
-                TextButton({ vm.applyPreset(p) }) { Text("Apply") }
-                TextButton({ vm.deletePreset(p) }) { Text("Delete") }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(p.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                GlassButton(stringResource(R.string.btn_apply), compact = true) { vm.applyPreset(p) }
+                GlassButton(stringResource(R.string.btn_delete), compact = true) { vm.deletePreset(p) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ exportLauncher.launch("side-fingerprint-fx-backup.json") }, Modifier.weight(1f)) { Text("Export") }
-            OutlinedButton(
-                { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                Modifier.weight(1f)
-            ) { Text("Import") }
+            GlassButton(stringResource(R.string.btn_export), Modifier.weight(1f)) {
+                exportLauncher.launch("side-fingerprint-fx-backup.json")
+            }
+            GlassButton(stringResource(R.string.btn_import), Modifier.weight(1f)) {
+                importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+            }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.example.sidefp.data.SettingsRepository
 import com.example.sidefp.service.FingerprintOverlayService
+import com.example.sidefp.service.FxAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -18,7 +19,8 @@ class BootReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                if (SettingsRepository(app).settings.first().serviceEnabled) {
+                val wanted = SettingsRepository(app).settings.first().serviceEnabled
+                if (wanted && !FxAccessibilityService.isEnabled(app) && android.provider.Settings.canDrawOverlays(app)) {
                     FingerprintOverlayService.start(app)
                 }
             } finally {

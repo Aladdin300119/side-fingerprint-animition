@@ -65,12 +65,9 @@ private val BrandLight = lightColorScheme(
     outline = Color(0xFF6F797A)
 )
 
-val AccentPresets: List<Pair<String, Int>> = listOf(
-    "Cyan" to 0xFF00E5FF.toInt(),
-    "Magenta" to 0xFFFF2D95.toInt(),
-    "Lime" to 0xFF76FF03.toInt(),
-    "Amber" to 0xFFFFB300.toInt(),
-    "Violet" to 0xFF8E6CFF.toInt(),
-    "Crimson" to 0xFFFF3B3B.toInt(),
-    "Ice" to 0xFFE6F1FF.toInt()
-)
+val AccentPresets: List<Int> = listOf(
+    0xFF00E5FF, 0xFF40C4FF, 0xFF2979FF, 0xFF536DFE,
+    0xFF8E6CFF, 0xFFD500F9, 0xFFFF2D95, 0xFFFF3B3B,
+    0xFFFF6D00, 0xFFFFB300, 0xFFFFEA00, 0xFF76FF03,
+    0xFF00E676, 0xFF1DE9B6, 0xFFE6F1FF, 0xFFFFFFFF
+).map { it.toInt() }
