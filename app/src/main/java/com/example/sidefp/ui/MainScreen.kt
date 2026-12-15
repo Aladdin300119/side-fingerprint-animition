@@ -62,7 +62,9 @@ import com.example.sidefp.anim.AnimStyle
 import com.example.sidefp.data.EdgeSide
 import com.example.sidefp.data.FpSettings
 import com.example.sidefp.data.TriggerMode
+import com.example.sidefp.service.Diagnostics
 import com.example.sidefp.service.FingerprintOverlayService
+import com.example.sidefp.service.FxAccessibilityService
 import kotlin.math.roundToInt
 
 private typealias Change = ((FpSettings) -> FpSettings) -> Unit
@@ -83,6 +85,7 @@ fun MainScreen(vm: SettingsViewModel) {
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            AccessibilityCard()
             ServiceCard(cur, change)
 
             SectionCard("Position & live preview") {
@@ -129,11 +132,11 @@ fun MainScreen(vm: SettingsViewModel) {
                     Switch(cur.lowPower, { v -> change { it.copy(lowPower = v) } })
                 }
                 Button({
-                    if (Settings.canDrawOverlays(ctx)) FingerprintOverlayService.preview(ctx)
+                    if (Settings.canDrawOverlays(ctx) || FxAccessibilityService.running) FingerprintOverlayService.preview(ctx)
                     else Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
                 }, Modifier.fillMaxWidth()) { Text("Test animation now (real overlay)") }
                 OutlinedButton({
-                    if (Settings.canDrawOverlays(ctx)) {
+                    if (Settings.canDrawOverlays(ctx) || FxAccessibilityService.running) {
                         FingerprintOverlayService.preview(ctx, 100L)
                         ctx.findActivity()?.moveTaskToBack(true) // hide the app, effect plays on the home screen
                     } else {
@@ -267,4 +270,28 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Composable
+private fun AccessibilityCard() {
+    val ctx = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
+    val on = remember(tick) { FxAccessibilityService.running }
+    val last by Diagnostics.last.collectAsStateWithLifecycle()
+    SectionCard("Accessibility mode (recommended)") {
+        Text(
+            "More reliable when the app is closed, and on many phones the effect can appear above the lock screen. " +
+                "It only draws the animation; it never reads your screen.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        PermRow("Accessibility service", on) {
+            ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        Text(
+            "If the switch is greyed out: Settings > Apps > Side Fingerprint FX > ⋮ > Allow restricted settings.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text("Last event: $last", style = MaterialTheme.typography.labelMedium)
+    }
 }

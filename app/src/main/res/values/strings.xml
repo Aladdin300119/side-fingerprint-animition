@@ -4,4 +4,5 @@
     <string name="notif_title">Fingerprint effects active</string>
     <string name="notif_text">Waiting for screen wake / unlock</string>
     <string name="notif_stop">Stop</string>
+    <string name="a11y_desc">Draws the fingerprint animation overlay on wake/unlock. It does not read or collect anything from your screen.</string>
 </resources>

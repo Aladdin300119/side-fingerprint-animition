@@ -5,92 +5,49 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.content.res.Configuration
-import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
-import android.provider.Settings
-import android.util.DisplayMetrics
-import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
-import androidx.compose.ui.graphics.Color
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.sidefp.MainActivity
 import com.example.sidefp.R
-import com.example.sidefp.anim.BASE_RADIUS_DP
-import com.example.sidefp.anim.Fx
-import com.example.sidefp.anim.OverlayAnimationView
-import com.example.sidefp.data.EdgeSide
-import com.example.sidefp.data.FpSettings
-import com.example.sidefp.data.SettingsRepository
-import com.example.sidefp.data.TriggerMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.min
-import kotlin.math.roundToInt
+import com.example.sidefp.data.SettingsRepository
 
 /**
- * Foreground service that listens for SCREEN_ON / USER_PRESENT / SCREEN_OFF and shows a small,
- * non-touchable TYPE_APPLICATION_OVERLAY window only while an animation plays (no permanent window).
- * Settings are cached in memory so an event starts drawing immediately.
+ * Foreground-service host (needs the "Display over other apps" permission). Steps aside while the
+ * accessibility service is connected, so wake/unlock never triggers two overlays.
  */
 class FingerprintOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private lateinit var repo: SettingsRepository
-    private lateinit var wm: WindowManager
-    private var overlayView: View? = null
-    private var playing = false
-    private var dismissJob: Job? = null
-    private var receiverRegistered = false
-
-    @Volatile private var cached: FpSettings? = null
-
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                Intent.ACTION_SCREEN_ON -> trigger(TriggerMode.SCREEN_ON, force = false)
-                Intent.ACTION_USER_PRESENT -> trigger(TriggerMode.UNLOCK, force = false)
-                Intent.ACTION_SCREEN_OFF -> removeOverlay()
-            }
-        }
-    }
+    private lateinit var engine: OverlayEngine
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        repo = SettingsRepository(this)
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
         ServiceCompat.startForeground(
             this, NOTIF_ID, buildNotification(),
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         )
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
-        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-        receiverRegistered = true
-        scope.launch { repo.settings.collect { cached = it } }
+        engine = OverlayEngine(
+            ctx = this,
+            windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            needsOverlayPermission = true,
+            scope = scope,
+            suppressed = { FxAccessibilityService.running },
+            note = ::note
+        ).also { it.start() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -98,13 +55,12 @@ class FingerprintOverlayService : Service() {
         if (intent == null) note("service restarted by system (process was killed)")
         when (intent?.action) {
             ACTION_STOP -> scope.launch {
-                repo.setServiceEnabled(false)
+                SettingsRepository(this@FingerprintOverlayService).setServiceEnabled(false)
                 stopSelf()
             }
-            ACTION_PREVIEW -> trigger(
-                TriggerMode.BOTH, force = true,
-                delayMs = intent.getLongExtra(EXTRA_DELAY_MS, 0L)
-            )
+            ACTION_PREVIEW -> engine.preview(intent.getLongExtra(EXTRA_DELAY_MS, 0L)) { s ->
+                if (!s.serviceEnabled) stopSelf()
+            }
         }
         return START_STICKY
     }
@@ -115,120 +71,17 @@ class FingerprintOverlayService : Service() {
     }
 
     override fun onDestroy() {
-        if (receiverRegistered) {
-            unregisterReceiver(receiver)
-            receiverRegistered = false
-        }
-        removeOverlay()
+        engine.stop()
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun trigger(source: TriggerMode, force: Boolean, delayMs: Long = 0L) {
-        scope.launch {
-            if (delayMs > 0L) delay(delayMs)
-            if (!force && playing) {
-                note("animation already running, kept it")
-                return@launch
-            }
-            val s = cached ?: repo.settings.first()
-            val allowed = force || s.trigger == TriggerMode.BOTH || s.trigger == source
-            if (allowed) {
-                showOverlay(s) { if (force && !s.serviceEnabled) stopSelf() }
-            } else {
-                note("ignored: trigger mode is \"${s.trigger.label}\"")
-            }
-        }
-    }
-
-    private fun showOverlay(s: FpSettings, onDone: () -> Unit) {
-        if (!Settings.canDrawOverlays(this)) {
-            note("skipped: overlay permission missing"); onDone(); return
-        }
-        if (resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) {
-            note("skipped: not portrait"); onDone(); return
-        }
-        removeOverlay()
-
-        val density = resources.displayMetrics.density
-        val radius = BASE_RADIUS_DP * density * s.scale
-        val (sw, sh) = screenSize()
-        val w = min((radius * Fx.EXTENT).roundToInt(), sw)
-        val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
-        val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
-
-        val lp = WindowManager.LayoutParams(
-            w, h,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or (if (s.side == EdgeSide.LEFT) Gravity.START else Gravity.END)
-            x = 0
-            y = (s.yFraction * sh - h / 2f).roundToInt()
-            title = "FingerprintFx"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-
-        var finished = false
-        val finish: () -> Unit = {
-            if (!finished) {
-                finished = true
-                removeOverlay()
-                onDone()
-            }
-        }
-
-        val view = OverlayAnimationView(this)
-        view.configure(s.style, Color(s.colorArgb), radius, s.opacity, s.lowPower, s.side, durationMs, finish)
-        try {
-            wm.addView(view, lp)
-        } catch (e: Exception) {
-            note("addView failed: ${e.javaClass.simpleName}")
-            onDone(); return
-        }
-        overlayView = view
-        playing = true
-        note("overlay shown (${s.style.label})") // after addView, so it never delays drawing
-        dismissJob = scope.launch { delay(durationMs + 1500L); finish() }
-    }
-
-    private fun removeOverlay() {
-        dismissJob?.cancel()
-        dismissJob = null
-        overlayView?.let {
-            (it as? OverlayAnimationView)?.cancel()
-            runCatching { wm.removeViewImmediate(it) }
-        }
-        overlayView = null
-        playing = false
-    }
-
-    @Suppress("DEPRECATION")
-    private fun screenSize(): Pair<Int, Int> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val b = wm.maximumWindowMetrics.bounds
-            b.width() to b.height()
-        } else {
-            val dm = DisplayMetrics()
-            wm.defaultDisplay.getRealMetrics(dm)
-            dm.widthPixels to dm.heightPixels
-        }
-
-    /** Last event/result in the ongoing notification. Runs off the main thread to keep events fast. */
+    /** Updates the app's "last event" line and the ongoing notification (off the main thread). */
     private fun note(msg: String) {
-        val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val stamped = Diagnostics.post(msg)
         scope.launch(Dispatchers.Default) {
             getSystemService(NotificationManager::class.java)
-                .notify(NOTIF_ID, buildNotification("$t  $msg"))
+                .notify(NOTIF_ID, buildNotification(stamped))
         }
     }
 
@@ -267,10 +120,17 @@ class FingerprintOverlayService : Service() {
         private fun intent(c: Context) = Intent(c, FingerprintOverlayService::class.java)
         fun start(c: Context) { ContextCompat.startForegroundService(c, intent(c)) }
         fun stop(c: Context) { c.stopService(intent(c)) }
+
+        /** Uses the accessibility service if it is connected, otherwise the foreground service. */
         fun preview(c: Context, delayMs: Long = 0L) {
-            ContextCompat.startForegroundService(
-                c, intent(c).setAction(ACTION_PREVIEW).putExtra(EXTRA_DELAY_MS, delayMs)
-            )
+            val a11y = FxAccessibilityService.instance
+            if (a11y != null) {
+                a11y.preview(delayMs)
+            } else {
+                ContextCompat.startForegroundService(
+                    c, intent(c).setAction(ACTION_PREVIEW).putExtra(EXTRA_DELAY_MS, delayMs)
+                )
+            }
         }
     }
 }
