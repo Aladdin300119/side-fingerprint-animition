@@ -126,10 +126,17 @@ fun MainScreen(vm: SettingsViewModel) {
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Battery-friendly mode")
-                        Text("30 fps, fewer particles, no glow passes", style = MaterialTheme.typography.bodySmall)
+                        Text("Light effects")
+                        Text("Fewer particles, no glow passes. Smoother at full refresh rate", style = MaterialTheme.typography.bodySmall)
                     }
-                    Switch(cur.lowPower, { v -> change { it.copy(lowPower = v) } })
+                    Switch(cur.lightEffects, { v -> change { it.copy(lightEffects = v) } })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Limit to 30 fps")
+                        Text("Saves the most battery, looks less smooth", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(cur.capFps30, { v -> change { it.copy(capFps30 = v) } })
                 }
                 Button({
                     if (Settings.canDrawOverlays(ctx) || FxAccessibilityService.running) FingerprintOverlayService.preview(ctx)

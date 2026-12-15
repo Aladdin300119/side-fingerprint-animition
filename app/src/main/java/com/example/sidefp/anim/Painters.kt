@@ -34,7 +34,7 @@ object CyberPulsePainter : AnimationPainter {
                 val r = f.radius * 1.2f * Fx.easeOut(local)
                 val alpha = (1f - local).pow(1.5f)
                 val sw = stroke * (1.6f - local)
-                if (!f.lowPower) {
+                if (!f.light) {
                     drawCircle(f.a(alpha * 0.22f), r, f.center, style = Stroke(sw * 5f))
                     val off = sw * 0.8f
                     drawCircle(red.copy(alpha = alpha * 0.55f * f.opacity), r + off, f.center, style = Stroke(sw * 0.7f))
@@ -72,7 +72,7 @@ object PlasmaArcPainter : AnimationPainter {
                         )
                     }
                 }
-                if (!f.lowPower) {
+                if (!f.light) {
                     drawPath(path, f.a(0.28f * env), style = Stroke(w * 5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
                 drawPath(path, f.a(0.9f * env), style = Stroke(w * 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -117,7 +117,7 @@ object LiquidRipplePainter : AnimationPainter {
                 val alpha = damp * 0.85f
                 drawCircle(f.a(alpha * 0.2f), r, f.center, style = Stroke(sw * 3.5f))
                 drawCircle(f.a(alpha), r, f.center, style = Stroke(sw))
-                if (!f.lowPower && r > 4f) {
+                if (!f.light && r > 4f) {
                     drawArc(
                         color = f.white(alpha * 0.9f),
                         startAngle = if (f.dir > 0f) -60f else 210f,
@@ -145,7 +145,7 @@ object HexOrbitPainter : AnimationPainter {
             for (k in 0 until 3) {
                 val r = f.radius * radii[k] * (0.88f + 0.12f * lock)
                 val rot = (1f - lock) * 2f * PIF * (k + 1) * (if (k % 2 == 0) 1f else -1f)
-                val n = if (f.lowPower) ticks[k] / 2 else ticks[k]
+                val n = if (f.light) ticks[k] / 2 else ticks[k]
                 drawCircle(f.a(0.2f * env), r, f.center, style = Stroke(f.radius * 0.006f + 1f))
                 for (i in 0 until n) {
                     val a = rot + i * 2f * PIF / n
@@ -191,7 +191,7 @@ object LaserSweepPainter : AnimationPainter {
                 val x = x0 + f.dir * w * i / 6f
                 drawLine(f.a(0.1f * env), Offset(x, cy - h), Offset(x, cy + h), strokeWidth = 1.2f)
             }
-            val tc = if (f.lowPower) 8 else 16
+            val tc = if (f.light) 8 else 16
             for (j in -tc..tc) {
                 val y = cy + h * j / tc
                 val major = j % 4 == 0
@@ -205,7 +205,7 @@ object LaserSweepPainter : AnimationPainter {
             drawRect(f.a(0.18f * env), Offset(left, cy - h), Size(w, 2f * h), style = Stroke(1.5f))
 
             val band = f.radius * 0.13f
-            if (!f.lowPower) {
+            if (!f.light) {
                 drawRect(
                     Brush.verticalGradient(listOf(Color.Transparent, f.a(0.4f * env), Color.Transparent), beamY - band, beamY + band),
                     Offset(left, beamY - band), Size(w, band * 2f)

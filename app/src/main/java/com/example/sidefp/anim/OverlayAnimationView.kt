@@ -25,7 +25,8 @@ class OverlayAnimationView(context: Context) : View(context) {
     private var color = Color.Cyan
     private var radiusPx = 0f
     private var opacity = 1f
-    private var lowPower = false
+    private var light = false
+    private var capFps30 = false
     private var side = EdgeSide.RIGHT
     private var durationMs = 1000
     private var onFinished: (() -> Unit)? = null
@@ -35,13 +36,14 @@ class OverlayAnimationView(context: Context) : View(context) {
 
     fun configure(
         style: AnimStyle, color: Color, radiusPx: Float, opacity: Float,
-        lowPower: Boolean, side: EdgeSide, durationMs: Int, onFinished: () -> Unit
+        light: Boolean, capFps30: Boolean, side: EdgeSide, durationMs: Int, onFinished: () -> Unit
     ) {
         this.style = style
         this.color = color
         this.radiusPx = radiusPx
         this.opacity = opacity
-        this.lowPower = lowPower
+        this.light = light
+        this.capFps30 = capFps30
         this.side = side
         this.durationMs = durationMs.coerceAtLeast(200)
         this.onFinished = onFinished
@@ -67,7 +69,7 @@ class OverlayAnimationView(context: Context) : View(context) {
         val frame = Frame(
             center = Offset(if (left) 0f else w, h * 0.5f),
             dir = if (left) 1f else -1f,
-            radius = radiusPx, color = color, opacity = opacity, lowPower = lowPower
+            radius = radiusPx, color = color, opacity = opacity, light = light
         )
         drawScope.draw(density, LayoutDirection.Ltr, Canvas(canvas), Size(w, h)) {
             style.painter.draw(this, t, frame)
@@ -78,8 +80,8 @@ class OverlayAnimationView(context: Context) : View(context) {
             val cb = onFinished
             onFinished = null
             post { cb?.invoke() }
-        } else if (lowPower) {
-            postInvalidateDelayed(33L) // ~30 fps in battery mode
+        } else if (capFps30) {
+            postInvalidateDelayed(33L) // ~30 fps cap
         } else {
             postInvalidateOnAnimation() // display refresh rate (60/90/120 Hz)
         }

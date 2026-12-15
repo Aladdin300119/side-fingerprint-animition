@@ -63,7 +63,7 @@ fun PhoneCalibrator(s: FpSettings, onChange: ((FpSettings) -> FpSettings) -> Uni
         playKey = s.style to s.speed,
         durationMs = (s.style.baseDurationMs / s.speed).roundToInt(),
         loop = true,
-        lowPower = s.lowPower
+        capFps30 = s.capFps30
     )
 
     Column {
@@ -89,7 +89,7 @@ fun PhoneCalibrator(s: FpSettings, onChange: ((FpSettings) -> FpSettings) -> Uni
                 }
                 FingerprintCanvas(
                     Modifier.fillMaxSize(), s.style, accent, radiusPx,
-                    s.opacity, s.lowPower, s.yFraction, s.side, progress
+                    s.opacity, s.lightEffects, s.yFraction, s.side, progress
                 )
                 Canvas(Modifier.fillMaxSize()) {
                     val y = size.height * s.yFraction

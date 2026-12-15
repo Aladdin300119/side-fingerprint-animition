@@ -29,7 +29,8 @@ class SettingsRepository(context: Context) {
             p[K.SPEED] = s.speed
             p[K.OPACITY] = s.opacity
             p[K.TRIGGER] = s.trigger.name
-            p[K.LOW_POWER] = s.lowPower
+            p[K.LIGHT] = s.lightEffects
+            p[K.CAP30] = s.capFps30
             p[K.ENABLED] = s.serviceEnabled
         }
     }
@@ -49,7 +50,8 @@ class SettingsRepository(context: Context) {
             speed = (this[K.SPEED] ?: d.speed).coerceIn(0.5f, 2f),
             opacity = (this[K.OPACITY] ?: d.opacity).coerceIn(0.2f, 1f),
             trigger = enumOr(this[K.TRIGGER], d.trigger),
-            lowPower = this[K.LOW_POWER] ?: d.lowPower,
+            lightEffects = this[K.LIGHT] ?: this[K.LOW_POWER] ?: d.lightEffects,
+            capFps30 = this[K.CAP30] ?: d.capFps30,
             serviceEnabled = this[K.ENABLED] ?: d.serviceEnabled
         )
     }
@@ -66,7 +68,9 @@ class SettingsRepository(context: Context) {
         val SPEED = floatPreferencesKey("speed")
         val OPACITY = floatPreferencesKey("opacity")
         val TRIGGER = stringPreferencesKey("trigger")
-        val LOW_POWER = booleanPreferencesKey("low_power")
+        val LOW_POWER = booleanPreferencesKey("low_power") // legacy, read-only (migration)
+        val LIGHT = booleanPreferencesKey("light_effects")
+        val CAP30 = booleanPreferencesKey("cap_fps_30")
         val ENABLED = booleanPreferencesKey("service_enabled")
     }
 }

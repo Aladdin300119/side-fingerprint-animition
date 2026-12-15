@@ -45,9 +45,9 @@ class Frame(
     val radius: Float,
     val color: Color,
     val opacity: Float,
-    val lowPower: Boolean
+    val light: Boolean
 ) {
-    fun count(full: Int) = if (lowPower) max(4, (full * 0.4f).roundToInt()) else full
+    fun count(full: Int) = if (light) max(4, (full * 0.4f).roundToInt()) else full
     fun a(alpha: Float) = color.copy(alpha = (alpha * opacity).coerceIn(0f, 1f))
     fun white(alpha: Float) = Color.White.copy(alpha = (alpha * opacity).coerceIn(0f, 1f))
 }

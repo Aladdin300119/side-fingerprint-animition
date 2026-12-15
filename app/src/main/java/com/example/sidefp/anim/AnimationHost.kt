@@ -18,7 +18,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Drives animation progress 0..1 from the display's Choreographer (so it follows 60/90/120 Hz
- * automatically). In low-power mode redraws are throttled to ~30 fps. Progress is exposed as
+ * automatically). With capFps30 redraws are throttled to ~30 fps. Progress is exposed as
  * State and only read inside the draw phase, so no recomposition happens per frame.
  */
 @Composable
@@ -26,12 +26,12 @@ fun rememberAnimationProgress(
     playKey: Any,
     durationMs: Int,
     loop: Boolean,
-    lowPower: Boolean,
+    capFps30: Boolean,
     onFinished: () -> Unit = {}
 ): State<Float> {
     val progress: MutableFloatState = remember { mutableFloatStateOf(0f) }
     val finished by rememberUpdatedState(onFinished)
-    LaunchedEffect(playKey, durationMs, loop, lowPower) {
+    LaunchedEffect(playKey, durationMs, loop, capFps30) {
         do {
             progress.floatValue = 0f
             var start = -1L
@@ -39,7 +39,7 @@ fun rememberAnimationProgress(
             while (true) {
                 val now = withFrameNanos { it }
                 if (start < 0L) { start = now; last = now }
-                if (lowPower && now - last < 33_000_000L) continue
+                if (capFps30 && now - last < 33_000_000L) continue
                 last = now
                 val p = ((now - start) / 1_000_000f / durationMs).coerceAtMost(1f)
                 progress.floatValue = p
@@ -63,7 +63,7 @@ fun FingerprintCanvas(
     color: Color,
     radiusPx: Float,
     opacity: Float,
-    lowPower: Boolean,
+    light: Boolean,
     anchorY: Float,
     side: EdgeSide,
     progress: State<Float>
@@ -71,7 +71,7 @@ fun FingerprintCanvas(
     Canvas(modifier) {
         val dir = if (side == EdgeSide.LEFT) 1f else -1f
         val center = Offset(if (side == EdgeSide.LEFT) 0f else size.width, size.height * anchorY)
-        style.painter.draw(this, progress.value, Frame(center, dir, radiusPx, color, opacity, lowPower))
+        style.painter.draw(this, progress.value, Frame(center, dir, radiusPx, color, opacity, light))
     }
 }
 

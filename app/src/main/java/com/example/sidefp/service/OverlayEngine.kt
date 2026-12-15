@@ -144,7 +144,7 @@ class OverlayEngine(
             }
         }
         val v = OverlayAnimationView(ctx)
-        v.configure(s.style, Color(s.colorArgb), radius, s.opacity, s.lowPower, s.side, durationMs, finish)
+        v.configure(s.style, Color(s.colorArgb), radius, s.opacity, s.lightEffects, s.capFps30, s.side, durationMs, finish)
         try {
             wm.addView(v, lp)
         } catch (e: Exception) {

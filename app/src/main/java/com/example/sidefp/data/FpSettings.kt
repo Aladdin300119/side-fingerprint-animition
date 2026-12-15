@@ -21,6 +21,9 @@ data class FpSettings(
     val speed: Float = 1f,
     val opacity: Float = 0.9f,
     val trigger: TriggerMode = TriggerMode.BOTH,
-    val lowPower: Boolean = false,
+    /** Fewer particles, no glow/chromatic/gradient passes: cheaper frames, still full refresh rate. */
+    val lightEffects: Boolean = false,
+    /** Limit redraws to ~30 fps (saves the most battery, looks less smooth). */
+    val capFps30: Boolean = false,
     val serviceEnabled: Boolean = false
 )
