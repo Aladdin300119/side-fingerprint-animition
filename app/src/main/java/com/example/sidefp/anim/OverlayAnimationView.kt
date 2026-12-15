@@ -27,6 +27,8 @@ class OverlayAnimationView(context: Context) : View(context) {
     private var opacity = 1f
     private var light = false
     private var capFps30 = false
+    private var aimDeg = 0f
+    private var spread = 1f
     private var side = EdgeSide.RIGHT
     private var durationMs = 1000
     private var onFinished: (() -> Unit)? = null
@@ -36,7 +38,7 @@ class OverlayAnimationView(context: Context) : View(context) {
 
     fun configure(
         style: AnimStyle, color: Color, radiusPx: Float, opacity: Float,
-        light: Boolean, capFps30: Boolean, side: EdgeSide, durationMs: Int, onFinished: () -> Unit
+        light: Boolean, capFps30: Boolean, aimDeg: Float, spread: Float, side: EdgeSide, durationMs: Int, onFinished: () -> Unit
     ) {
         this.style = style
         this.color = color
@@ -44,6 +46,8 @@ class OverlayAnimationView(context: Context) : View(context) {
         this.opacity = opacity
         this.light = light
         this.capFps30 = capFps30
+        this.aimDeg = aimDeg
+        this.spread = spread
         this.side = side
         this.durationMs = durationMs.coerceAtLeast(200)
         this.onFinished = onFinished
@@ -72,7 +76,7 @@ class OverlayAnimationView(context: Context) : View(context) {
             radius = radiusPx, color = color, opacity = opacity, light = light
         )
         drawScope.draw(density, LayoutDirection.Ltr, Canvas(canvas), Size(w, h)) {
-            style.painter.draw(this, t, frame)
+            Fx.draw(this, style, t, frame, aimDeg, spread)
         }
 
         if (t >= 1f) {

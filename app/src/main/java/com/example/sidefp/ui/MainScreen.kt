@@ -37,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -46,6 +47,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.sidefp.anim.AnimStyle
 import com.example.sidefp.data.EdgeSide
 import com.example.sidefp.data.FpSettings
+import com.example.sidefp.data.ThemeMode
 import com.example.sidefp.data.TriggerMode
 import com.example.sidefp.service.Diagnostics
 import com.example.sidefp.service.FingerprintOverlayService
@@ -100,6 +103,14 @@ fun MainScreen(vm: SettingsViewModel) {
                     OutlinedButton({ change { it.copy(yFraction = (it.yFraction - 0.002f).coerceIn(0.02f, 0.98f)) } }) { Text("▲ Nudge up") }
                     OutlinedButton({ change { it.copy(yFraction = (it.yFraction + 0.002f).coerceIn(0.02f, 0.98f)) } }) { Text("▼ Nudge down") }
                 }
+                Text("Direction", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Inward" to 0f, "Up" to -60f, "Down" to 60f).forEach { (label, deg) ->
+                        FilterChip(cur.aimDeg == deg, { change { it.copy(aimDeg = deg) } }, { Text(label) })
+                    }
+                }
+                LabeledSlider("Aim angle", cur.aimDeg, -90f..90f, "${cur.aimDeg.roundToInt()}°") { v -> change { it.copy(aimDeg = v) } }
+                LabeledSlider("Spread", cur.spread, 0.3f..1f, "${(cur.spread * 100).roundToInt()}%") { v -> change { it.copy(spread = v) } }
             }
 
             SectionCard("Animation style") {
@@ -138,6 +149,13 @@ fun MainScreen(vm: SettingsViewModel) {
                     }
                     Switch(cur.capFps30, { v -> change { it.copy(capFps30 = v) } })
                 }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Smart power")
+                        Text("Auto-lighten when Battery Saver is on, or battery is 15% or less and unplugged", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(cur.smartPower, { v -> change { it.copy(smartPower = v) } })
+                }
                 Button({
                     if (Settings.canDrawOverlays(ctx) || FxAccessibilityService.running) FingerprintOverlayService.preview(ctx)
                     else Toast.makeText(ctx, "Grant the overlay permission first", Toast.LENGTH_SHORT).show()
@@ -151,6 +169,9 @@ fun MainScreen(vm: SettingsViewModel) {
                     }
                 }, Modifier.fillMaxWidth()) { Text("Test with app hidden") }
             }
+
+            AppearanceCard(cur, change)
+            PresetsCard(vm)
         }
     }
 }
@@ -300,5 +321,79 @@ private fun AccessibilityCard() {
             style = MaterialTheme.typography.bodySmall
         )
         Text("Last event: $last", style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun AppearanceCard(cur: FpSettings, change: Change) {
+    SectionCard("Appearance") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ThemeMode.entries.forEach { m ->
+                FilterChip(cur.themeMode == m, { change { it.copy(themeMode = m) } }, { Text(m.label) })
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Dynamic color")
+                    Text("Match the app colors to your wallpaper", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(cur.dynamicColor, { v -> change { it.copy(dynamicColor = v) } })
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetsCard(vm: SettingsViewModel) {
+    val ctx = LocalContext.current
+    val presets by vm.presets.collectAsStateWithLifecycle()
+    var name by remember { mutableStateOf("") }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            val text = vm.exportText()
+            val ok = text != null && runCatching {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    ?: error("no stream")
+            }.isSuccess
+            Toast.makeText(ctx, if (ok) "Backup saved" else "Export failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            }.getOrNull()
+            val ok = text != null && vm.importText(text)
+            Toast.makeText(ctx, if (ok) "Backup restored" else "Not a valid backup file", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    SectionCard("Presets & backup") {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                name, { name = it.take(24) }, Modifier.weight(1f),
+                singleLine = true, label = { Text("Preset name") }
+            )
+            Button({ vm.savePreset(name); name = "" }, enabled = name.isNotBlank()) { Text("Save") }
+        }
+        if (presets.isEmpty()) {
+            Text("No presets yet. Save your current look with a name.", style = MaterialTheme.typography.bodySmall)
+        }
+        presets.forEach { p ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(p.name, Modifier.weight(1f))
+                TextButton({ vm.applyPreset(p) }) { Text("Apply") }
+                TextButton({ vm.deletePreset(p) }) { Text("Delete") }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ exportLauncher.launch("side-fingerprint-fx-backup.json") }, Modifier.weight(1f)) { Text("Export") }
+            OutlinedButton(
+                { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                Modifier.weight(1f)
+            ) { Text("Import") }
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.example.sidefp.anim
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
@@ -29,6 +30,22 @@ object Fx {
     fun hash(i: Int, salt: Int = 0): Float {
         val x = sin(i * 12.9898f + salt * 78.233f) * 43758.547f
         return x - floor(x)
+    }
+
+    /**
+     * Draws [style] with an optional aim rotation and spread (squash perpendicular to the aim).
+     * Mirrors the rotation for the right edge so "up" always means up. The squashed/rotated shape
+     * never leaves the radius * EXTENT circle, so the overlay window size stays valid.
+     */
+    fun draw(scope: DrawScope, style: AnimStyle, t: Float, f: Frame, aimDeg: Float, spread: Float) {
+        if (aimDeg == 0f && spread >= 0.999f) {
+            style.painter.draw(scope, t, f)
+            return
+        }
+        scope.withTransform({
+            rotate(aimDeg * f.dir, f.center)
+            scale(1f, spread, f.center)
+        }) { style.painter.draw(this, t, f) }
     }
 
     fun polar(c: Offset, r: Float, a: Float) = Offset(c.x + r * cos(a), c.y + r * sin(a))

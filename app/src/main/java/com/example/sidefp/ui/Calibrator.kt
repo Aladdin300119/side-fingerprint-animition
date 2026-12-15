@@ -89,7 +89,7 @@ fun PhoneCalibrator(s: FpSettings, onChange: ((FpSettings) -> FpSettings) -> Uni
                 }
                 FingerprintCanvas(
                     Modifier.fillMaxSize(), s.style, accent, radiusPx,
-                    s.opacity, s.lightEffects, s.yFraction, s.side, progress
+                    s.opacity, s.lightEffects, s.yFraction, s.side, s.aimDeg, s.spread, progress
                 )
                 Canvas(Modifier.fillMaxSize()) {
                     val y = size.height * s.yFraction

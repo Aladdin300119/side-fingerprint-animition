@@ -6,5 +6,6 @@ enum class AnimStyle(val label: String, val baseDurationMs: Int, val painter: An
     LIQUID_RIPPLE("Liquid Ripple", 1800, LiquidRipplePainter),
     HEX_ORBIT("Hex Orbit", 1500, HexOrbitPainter),
     LASER_SWEEP("Laser Sweep", 1700, LaserSweepPainter),
-    SUPERNOVA("Supernova", 1300, SupernovaPainter)
+    SUPERNOVA("Supernova", 1300, SupernovaPainter),
+    AURORA_WAVE("Aurora Wave", 1700, AuroraWavePainter)
 }

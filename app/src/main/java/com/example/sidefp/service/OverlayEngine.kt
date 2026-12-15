@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -100,13 +102,14 @@ class OverlayEngine(
         }
     }
 
-    private fun show(s: FpSettings, onDone: () -> Unit) {
+    private fun show(requested: FpSettings, onDone: () -> Unit) {
         if (needsOverlayPermission && !Settings.canDrawOverlays(ctx)) {
             note("skipped: overlay permission missing"); onDone(); return
         }
         if (ctx.resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) {
             note("skipped: not portrait"); onDone(); return
         }
+        val s = adapt(requested)
         remove()
 
         val radius = BASE_RADIUS_DP * ctx.resources.displayMetrics.density * s.scale
@@ -144,7 +147,7 @@ class OverlayEngine(
             }
         }
         val v = OverlayAnimationView(ctx)
-        v.configure(s.style, Color(s.colorArgb), radius, s.opacity, s.lightEffects, s.capFps30, s.side, durationMs, finish)
+        v.configure(s.style, Color(s.colorArgb), radius, s.opacity, s.lightEffects, s.capFps30, s.aimDeg, s.spread, s.side, durationMs, finish)
         try {
             wm.addView(v, lp)
         } catch (e: Exception) {
@@ -154,6 +157,19 @@ class OverlayEngine(
         current = v
         note("overlay shown (${s.style.label})") // after addView, so it never delays drawing
         dismissJob = scope.launch { delay(durationMs + 1500L); finish() }
+    }
+
+    /** Smart power rules: Battery Saver -> light + 30 fps; low battery and unplugged -> light. */
+    private fun adapt(s: FpSettings): FpSettings {
+        if (!s.smartPower) return s
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isPowerSaveMode) return s.copy(lightEffects = true, capFps30 = true)
+        val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return s
+        val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val pct = if (level >= 0 && scale > 0) level * 100 / scale else 100
+        return if (!plugged && pct <= 15) s.copy(lightEffects = true) else s
     }
 
     fun remove() {

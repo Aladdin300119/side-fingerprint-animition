@@ -265,3 +265,40 @@ object SupernovaPainter : AnimationPainter {
         }
     }
 }
+
+/** 7. Soft aurora bands (gradient rings, no strokes or blur) with a few twinkling sparks. Very light. */
+object AuroraWavePainter : AnimationPainter {
+    override fun draw(scope: DrawScope, t: Float, f: Frame) {
+        with(scope) {
+            val env = Fx.fade(t, 0.1f, 0.55f)
+            val glowR = f.radius * 0.35f
+            drawCircle(
+                Brush.radialGradient(listOf(f.a(0.55f * env), f.a(0f)), f.center, glowR),
+                glowR, f.center
+            )
+            for (k in 0 until 3) {
+                val local = Fx.window(t, k * 0.14f, k * 0.14f + 0.7f)
+                if (local <= 0f || local >= 1f) continue
+                val r = f.radius * 1.2f * Fx.easeOut(local)
+                val band = f.radius * 0.28f
+                val outer = r + band * 0.5f
+                val s1 = ((r - band) / outer).coerceIn(0f, 0.98f)
+                val s2 = (r / outer).coerceIn(s1, 0.99f)
+                val peak = f.a((1f - local) * (if (k == 1) 0.9f else 0.7f))
+                drawCircle(
+                    Brush.radialGradient(
+                        0f to f.a(0f), s1 to f.a(0f), s2 to peak, 1f to f.a(0f),
+                        center = f.center, radius = outer
+                    ),
+                    outer, f.center
+                )
+            }
+            for (i in 0 until f.count(16)) {
+                val ang = Fx.inward(f.dir, (Fx.hash(i, 1) - 0.5f) * 2.6f)
+                val dist = f.radius * (0.2f + 0.95f * Fx.hash(i, 2)) * Fx.easeOut(Fx.window(t, 0f, 0.8f))
+                val twinkle = (sin((t * 3f + Fx.hash(i, 4)) * 2f * PIF) * 0.5f + 0.5f) * env
+                drawCircle(f.white(twinkle * 0.9f), f.radius * 0.008f * (1f + Fx.hash(i, 3)), Fx.polar(f.center, dist, ang))
+            }
+        }
+    }
+}

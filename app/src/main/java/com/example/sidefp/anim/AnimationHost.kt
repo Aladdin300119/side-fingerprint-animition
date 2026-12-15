@@ -66,12 +66,14 @@ fun FingerprintCanvas(
     light: Boolean,
     anchorY: Float,
     side: EdgeSide,
+    aimDeg: Float,
+    spread: Float,
     progress: State<Float>
 ) {
     Canvas(modifier) {
         val dir = if (side == EdgeSide.LEFT) 1f else -1f
         val center = Offset(if (side == EdgeSide.LEFT) 0f else size.width, size.height * anchorY)
-        style.painter.draw(this, progress.value, Frame(center, dir, radiusPx, color, opacity, light))
+        Fx.draw(this, style, progress.value, Frame(center, dir, radiusPx, color, opacity, light), aimDeg, spread)
     }
 }
 
