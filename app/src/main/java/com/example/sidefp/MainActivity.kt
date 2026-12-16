@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.sidefp.anim.RenderPolicy
 import com.example.sidefp.data.ThemeMode
 import com.example.sidefp.service.FingerprintOverlayService
 import com.example.sidefp.ui.FpTheme
@@ -38,8 +39,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        RenderPolicy.uiVisible = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        RenderPolicy.uiVisible = true // the GPU context is alive while our UI is on screen
         // Foreground start is always allowed: revive the service if the OEM killed it.
         vm.refreshServiceFlag { enabled -> if (enabled) FingerprintOverlayService.start(this) }
     }

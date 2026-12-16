@@ -13,12 +13,12 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.WindowManager
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import com.example.sidefp.anim.BASE_RADIUS_DP
 import com.example.sidefp.anim.Fx
-import com.example.sidefp.anim.OverlayAnimationView
+import com.example.sidefp.anim.OverlayRoot
 import com.example.sidefp.anim.PainterWarmUp
+import com.example.sidefp.anim.RenderPolicy
 import com.example.sidefp.data.EdgeSide
 import com.example.sidefp.data.FpSettings
 import com.example.sidefp.data.SettingsRepository
@@ -36,6 +36,10 @@ import kotlin.math.roundToInt
  * Screen-event listening + overlay drawing, shared by the foreground service
  * (TYPE_APPLICATION_OVERLAY) and the accessibility service (TYPE_ACCESSIBILITY_OVERLAY).
  * Must be used from the main thread.
+ *
+ * Hot path, in order: broadcast -> cached settings (no disk) -> window + view creation -> first
+ * frame. Settings are cached in memory, filters are built once, painters are warmed up off-thread,
+ * and each run is rasterized on the GPU when it is warm or on the CPU otherwise (see RenderPolicy).
  */
 class OverlayEngine(
     private val ctx: Context,
@@ -45,37 +49,47 @@ class OverlayEngine(
     private val suppressed: () -> Boolean = { false },
     private val note: (String) -> Unit
 ) {
+    private val appCtx = ctx.applicationContext
     private val repo = SettingsRepository(ctx)
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     @Volatile private var cached: FpSettings? = null
-    private var current: OverlayAnimationView? = null
+    private var current: OverlayRoot? = null
     private var dismissJob: Job? = null
     private var collectJob: Job? = null
     private var registered = false
+
+    private val screenFilter = IntentFilter().apply {
+        addAction(Intent.ACTION_SCREEN_ON)
+        addAction(Intent.ACTION_SCREEN_OFF)
+        addAction(Intent.ACTION_USER_PRESENT)
+    }
+    private val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_ON -> trigger(TriggerMode.SCREEN_ON, false, 0L) {}
                 Intent.ACTION_USER_PRESENT -> trigger(TriggerMode.UNLOCK, false, 0L) {}
-                Intent.ACTION_SCREEN_OFF -> remove()
+                Intent.ACTION_SCREEN_OFF -> {
+                    remove()
+                    // Screen is off: the cheap moment to get the GPU ready for the next wake.
+                    scope.launch(Dispatchers.Default) { RenderPolicy.warmGpuIfCold(appCtx) }
+                }
             }
         }
     }
 
     fun start() {
         if (registered) return
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
         // These are protected system broadcasts, so EXPORTED cannot be spoofed by other apps.
-        ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(ctx, receiver, screenFilter, ContextCompat.RECEIVER_EXPORTED)
         registered = true
         collectJob = scope.launch { repo.settings.collect { cached = it } }
-        scope.launch(Dispatchers.Default) { PainterWarmUp.run() } // warm the code paths off the main thread
+        scope.launch(Dispatchers.Default) {
+            PainterWarmUp.run()
+            RenderPolicy.warmGpuIfCold(appCtx)
+        }
     }
 
     fun stop() {
@@ -101,7 +115,8 @@ class OverlayEngine(
             }
             val s = cached ?: repo.settings.first()
             val allowed = force || (s.enabled && (s.trigger == TriggerMode.BOTH || s.trigger == source))
-            if (allowed) show(s) { onDone(s) } else note(if (!s.enabled) "ignored: effects are switched off" else "ignored: trigger mode is ${s.trigger.name}")
+            if (allowed) show(s) { onDone(s) }
+            else note(if (!s.enabled) "ignored: effects are switched off" else "ignored: trigger mode is ${s.trigger.name}")
         }
     }
 
@@ -121,14 +136,15 @@ class OverlayEngine(
         val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
         val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
 
-        val lp = WindowManager.LayoutParams(
-            w, h, windowType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, // no FLAG_HARDWARE_ACCELERATED: see OverlayAnimationView
-            PixelFormat.TRANSLUCENT
-        ).apply {
+        // GPU when warm, CPU (software window) otherwise: see RenderPolicy.
+        val hardware = RenderPolicy.useHardware()
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (hardware) flags = flags or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+        val lp = WindowManager.LayoutParams(w, h, windowType, flags, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or (if (s.side == EdgeSide.LEFT) Gravity.START else Gravity.END)
             x = 0
             y = (s.yFraction * sh - h / 2f).roundToInt()
@@ -148,17 +164,23 @@ class OverlayEngine(
                 onDone()
             }
         }
-        val v = OverlayAnimationView(ctx)
-        v.configure(s.style, Color(s.colorArgb), radius, s.opacity, s.lightEffects, s.capFps30, s.aimDeg, s.spread, s.side, durationMs, finish)
-        v.onStats = { note("done: $it") }
+        val root = OverlayRoot(ctx)
+        root.configure(
+            s.style, s.colorArgb, radius, s.opacity, s.lightEffects, s.capFps30,
+            s.aimDeg, s.spread, s.side, durationMs, hardware, finish
+        )
+        root.onStats = { stats ->
+            RenderPolicy.onRunFinished(hardware, root.firstDrawMs)
+            note("done: $stats")
+        }
         try {
-            wm.addView(v, lp)
+            wm.addView(root, lp)
         } catch (e: Exception) {
             note("addView failed: ${e.javaClass.simpleName}")
             onDone(); return
         }
-        current = v
-        note("overlay shown (${s.style.label})") // after addView, so it never delays drawing
+        current = root
+        note("overlay shown (${s.style.label}, ${if (hardware) "gpu" else "cpu"})") // after addView: never delays drawing
         // A slow device may stretch the run (frame deltas are capped), so the safety net is generous.
         dismissJob = scope.launch { delay(durationMs * 3L + 1500L); finish() }
     }
@@ -168,7 +190,7 @@ class OverlayEngine(
         if (!s.smartPower) return s
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
         if (pm.isPowerSaveMode) return s.copy(lightEffects = true, capFps30 = true)
-        val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return s
+        val i = ctx.registerReceiver(null, batteryFilter) ?: return s
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0

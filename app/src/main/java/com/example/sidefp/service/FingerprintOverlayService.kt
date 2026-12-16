@@ -16,28 +16,55 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.sidefp.MainActivity
 import com.example.sidefp.R
+import com.example.sidefp.anim.RenderPolicy
+import com.example.sidefp.data.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import com.example.sidefp.data.SettingsRepository
 
 /**
- * Foreground-service host (needs the "Display over other apps" permission). Steps aside while the
- * accessibility service is connected, so wake/unlock never triggers two overlays.
+ * Foreground service: status notification + a warm, high-priority process. It also draws when the
+ * accessibility service is not connected (needs "Display over other apps"); while the accessibility
+ * service IS connected this engine steps aside so wake/unlock never plays two overlays.
+ * START_STICKY + onTaskRemoved keep it alive; settings are cached inside the engine.
  */
 class FingerprintOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var engine: OverlayEngine
+    private lateinit var nm: NotificationManager
+    private lateinit var builder: NotificationCompat.Builder
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
+        )
+        // Built once: the PendingIntents, labels and flags never change, only the text does.
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        val stop = PendingIntent.getService(
+            this, 1,
+            Intent(this, FingerprintOverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        builder = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.notif_title))
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .addAction(0, getString(R.string.notif_stop), stop)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+
         ServiceCompat.startForeground(
-            this, NOTIF_ID, buildNotification(),
+            this, NOTIF_ID, buildNotification(getString(R.string.notif_text)),
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         )
         engine = OverlayEngine(
@@ -70,6 +97,11 @@ class FingerprintOverlayService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    override fun onTrimMemory(level: Int) {
+        RenderPolicy.onTrim(level) // the GPU context may be gone: next run uses the CPU path
+        super.onTrimMemory(level)
+    }
+
     override fun onDestroy() {
         engine.stop()
         scope.cancel()
@@ -80,35 +112,13 @@ class FingerprintOverlayService : Service() {
     private fun note(msg: String) {
         val stamped = Diagnostics.post(msg)
         scope.launch(Dispatchers.Default) {
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIF_ID, buildNotification(stamped))
+            nm.notify(NOTIF_ID, buildNotification(stamped))
         }
     }
 
-    private fun buildNotification(text: String = getString(R.string.notif_text)): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
-        )
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        val stop = PendingIntent.getService(
-            this, 1,
-            Intent(this, FingerprintOverlayService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.notif_title))
-            .setContentText(text)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(open)
-            .addAction(0, getString(R.string.notif_stop), stop)
-            .setOngoing(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
-    }
+    /** The shared builder is mutated, so access is serialized. */
+    private fun buildNotification(text: String): Notification =
+        synchronized(builder) { builder.setContentText(text).build() }
 
     companion object {
         private const val CHANNEL = "fp_effects"
@@ -118,6 +128,7 @@ class FingerprintOverlayService : Service() {
         const val EXTRA_DELAY_MS = "delay_ms"
 
         private fun intent(c: Context) = Intent(c, FingerprintOverlayService::class.java)
+
         /** Never throws: some OEMs refuse background starts. */
         fun start(c: Context) { runCatching { ContextCompat.startForegroundService(c, intent(c)) } }
         fun stop(c: Context) { c.stopService(intent(c)) }
