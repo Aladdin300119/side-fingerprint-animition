@@ -9,6 +9,7 @@ import android.graphics.PixelFormat
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -39,7 +40,7 @@ import kotlin.math.roundToInt
  *
  * Hot path, in order: broadcast -> cached settings (no disk) -> window + view creation -> first
  * frame. Settings are cached in memory, filters are built once, painters are warmed up off-thread,
- * and each run is rasterized on the GPU when it is warm or on the CPU otherwise (see RenderPolicy).
+ * and each run is rasterized on the CPU in the background, on the GPU only while our UI is visible (see RenderPolicy).
  */
 class OverlayEngine(
     private val ctx: Context,
@@ -50,6 +51,7 @@ class OverlayEngine(
     private val note: (String) -> Unit
 ) {
     private val appCtx = ctx.applicationContext
+    private val tag = if (windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) "a11y" else "svc"
     private val repo = SettingsRepository(ctx)
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -69,12 +71,17 @@ class OverlayEngine(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_ON -> trigger(TriggerMode.SCREEN_ON, false, 0L) {}
-                Intent.ACTION_USER_PRESENT -> trigger(TriggerMode.UNLOCK, false, 0L) {}
+                Intent.ACTION_SCREEN_ON -> {
+                    logEvent("SCREEN_ON")
+                    trigger(TriggerMode.SCREEN_ON, false, 0L) {}
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    logEvent("USER_PRESENT")
+                    trigger(TriggerMode.UNLOCK, false, 0L) {}
+                }
                 Intent.ACTION_SCREEN_OFF -> {
+                    logEvent("SCREEN_OFF")
                     remove()
-                    // Screen is off: the cheap moment to get the GPU ready for the next wake.
-                    scope.launch(Dispatchers.Default) { RenderPolicy.warmGpuIfCold(appCtx) }
                 }
             }
         }
@@ -86,10 +93,14 @@ class OverlayEngine(
         ContextCompat.registerReceiver(ctx, receiver, screenFilter, ContextCompat.RECEIVER_EXPORTED)
         registered = true
         collectJob = scope.launch { repo.settings.collect { cached = it } }
-        scope.launch(Dispatchers.Default) {
-            PainterWarmUp.run()
-            RenderPolicy.warmGpuIfCold(appCtx)
-        }
+        Diagnostics.init(appCtx)
+        Diagnostics.post("[$tag] engine started, pid ${Process.myPid()}")
+        scope.launch(Dispatchers.Default) { PainterWarmUp.run() } // CPU-only warm-up of the painter code
+    }
+
+    /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
+    private fun logEvent(name: String) {
+        if (!suppressed()) Diagnostics.post("[$tag] $name")
     }
 
     fun stop() {
@@ -136,7 +147,7 @@ class OverlayEngine(
         val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
         val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
 
-        // GPU when warm, CPU (software window) otherwise: see RenderPolicy.
+        // GPU only while our UI is on screen, CPU (software window) in the background: see RenderPolicy.
         val hardware = RenderPolicy.useHardware()
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -169,10 +180,7 @@ class OverlayEngine(
             s.style, s.colorArgb, radius, s.opacity, s.lightEffects, s.capFps30,
             s.aimDeg, s.spread, s.side, durationMs, hardware, finish
         )
-        root.onStats = { stats ->
-            RenderPolicy.onRunFinished(hardware, root.firstDrawMs)
-            note("done: $stats")
-        }
+        root.onStats = { stats -> note("done: $stats") }
         try {
             wm.addView(root, lp)
         } catch (e: Exception) {

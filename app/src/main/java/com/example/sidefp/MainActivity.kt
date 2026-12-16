@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.sidefp.anim.RenderPolicy
 import com.example.sidefp.data.ThemeMode
+import com.example.sidefp.service.Diagnostics
 import com.example.sidefp.service.FingerprintOverlayService
 import com.example.sidefp.ui.FpTheme
 import com.example.sidefp.ui.MainScreen
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Diagnostics.init(this)
         setContent {
             val s by vm.state.collectAsStateWithLifecycle()
             val mode = s?.themeMode ?: ThemeMode.SYSTEM

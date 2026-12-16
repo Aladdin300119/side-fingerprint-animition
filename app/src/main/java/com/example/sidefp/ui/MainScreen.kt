@@ -114,7 +114,7 @@ fun MainScreen(vm: SettingsViewModel) {
 @Composable
 private fun HomeTab(cur: FpSettings, change: Change) {
     val ctx = LocalContext.current
-    val last by Diagnostics.last.collectAsStateWithLifecycle()
+    val log by Diagnostics.history.collectAsStateWithLifecycle()
     val needMode = stringResource(R.string.toast_need_mode)
 
     SetupCard()
@@ -144,7 +144,8 @@ private fun HomeTab(cur: FpSettings, change: Change) {
                 Toast.makeText(ctx, needMode, Toast.LENGTH_SHORT).show()
             }
         }
-        Text(stringResource(R.string.last_event, last), style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(R.string.last_event, log.first()), style = MaterialTheme.typography.labelMedium)
+        log.drop(1).take(8).forEach { Text(it, style = MaterialTheme.typography.labelSmall) }
     }
 }
 

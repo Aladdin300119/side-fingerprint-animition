@@ -16,7 +16,6 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.sidefp.MainActivity
 import com.example.sidefp.R
-import com.example.sidefp.anim.RenderPolicy
 import com.example.sidefp.data.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,11 +94,6 @@ class FingerprintOverlayService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         note("app removed from recents, service still alive")
         super.onTaskRemoved(rootIntent)
-    }
-
-    override fun onTrimMemory(level: Int) {
-        RenderPolicy.onTrim(level) // the GPU context may be gone: next run uses the CPU path
-        super.onTrimMemory(level)
     }
 
     override fun onDestroy() {

@@ -13,7 +13,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import com.example.sidefp.anim.RenderPolicy
 import com.example.sidefp.data.SettingsRepository
 
 /**
@@ -62,10 +61,6 @@ class FxAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     override fun onInterrupt() = Unit
 
-    override fun onTrimMemory(level: Int) {
-        RenderPolicy.onTrim(level)
-        super.onTrimMemory(level)
-    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         shutdown()
