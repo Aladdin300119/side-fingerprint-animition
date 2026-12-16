@@ -52,8 +52,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     /** The notification "Stop" action can flip the flag while the UI is away. */
     fun refreshServiceFlag(onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val enabled = repo.settings.first().serviceEnabled
-            _state.update { it?.copy(serviceEnabled = enabled) }
+            val enabled = repo.settings.first().enabled
+            _state.update { it?.copy(enabled = enabled, serviceEnabled = enabled) }
             onResult(enabled)
         }
     }

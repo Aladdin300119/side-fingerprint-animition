@@ -49,6 +49,14 @@ class SettingsRepository(context: Context) {
         store.edit { it[K.ENABLED] = enabled }
     }
 
+    /** Master switch. The foreground service (status notification) runs exactly while this is on. */
+    suspend fun setEffectsEnabled(enabled: Boolean) {
+        store.edit {
+            it[K.FX_ON] = enabled
+            it[K.ENABLED] = enabled
+        }
+    }
+
     suspend fun savePresets(list: List<Preset>) {
         store.edit { it[K.PRESETS] = BackupCodec.encodePresets(list) }
     }

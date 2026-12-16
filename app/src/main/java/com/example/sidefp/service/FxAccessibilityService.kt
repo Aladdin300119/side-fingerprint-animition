@@ -11,6 +11,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import com.example.sidefp.data.SettingsRepository
 
 /**
  * Optional, more robust host for the overlay. The system itself binds and keeps accessibility
@@ -33,6 +36,12 @@ class FxAccessibilityService : AccessibilityService() {
             note = { Diagnostics.post("[a11y] $it") }
         ).also { it.start() }
         Diagnostics.post("[a11y] service connected")
+        // Keeps the process warm and the status notification visible (also after a reboot).
+        scope.launch {
+            if (SettingsRepository(this@FxAccessibilityService).settings.first().enabled) {
+                FingerprintOverlayService.start(this@FxAccessibilityService)
+            }
+        }
         if (awaitingReturn) {
             // The user just enabled us from the setup guide: bring the app back to the front.
             awaitingReturn = false

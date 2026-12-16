@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build APK
 
 on:
   push:
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Check out repository
@@ -25,13 +25,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Android SDK (accepts licenses, installs platform 35)
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-35 build-tools;34.0.0 build-tools;35.0.0"
 
-      # The project ships gradle-wrapper.properties but not the wrapper JAR / gradlew,
-      # so install Gradle 8.9 (required by AGP 8.7) directly instead of using ./gradlew.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -46,4 +44,18 @@ jobs:
           name: SideFingerprintFx-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 14
+
+      # Optimized build (R8 + baseline profile): faster start, smoother in the background.
+      # Optional: if it ever fails, the debug APK above is still published.
+      - name: Build release APK (optimized, same signing key)
+        continue-on-error: true
+        run: gradle :app:assembleRelease --stacktrace --no-daemon
+
+      - name: Upload release APK
+        if: ${{ hashFiles('app/build/outputs/apk/release/*.apk') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SideFingerprintFx-release-apk
+          path: app/build/outputs/apk/release/*.apk
           retention-days: 14

@@ -55,11 +55,11 @@ class FingerprintOverlayService : Service() {
         if (intent == null) note("service restarted by system (process was killed)")
         when (intent?.action) {
             ACTION_STOP -> scope.launch {
-                SettingsRepository(this@FingerprintOverlayService).setServiceEnabled(false)
+                SettingsRepository(this@FingerprintOverlayService).setEffectsEnabled(false)
                 stopSelf()
             }
             ACTION_PREVIEW -> engine.preview(intent.getLongExtra(EXTRA_DELAY_MS, 0L)) { s ->
-                if (!s.serviceEnabled) stopSelf()
+                if (!s.enabled) stopSelf()
             }
         }
         return START_STICKY
@@ -118,7 +118,8 @@ class FingerprintOverlayService : Service() {
         const val EXTRA_DELAY_MS = "delay_ms"
 
         private fun intent(c: Context) = Intent(c, FingerprintOverlayService::class.java)
-        fun start(c: Context) { ContextCompat.startForegroundService(c, intent(c)) }
+        /** Never throws: some OEMs refuse background starts. */
+        fun start(c: Context) { runCatching { ContextCompat.startForegroundService(c, intent(c)) } }
         fun stop(c: Context) { c.stopService(intent(c)) }
 
         /** Uses the accessibility service if it is connected, otherwise the foreground service. */
@@ -127,9 +128,11 @@ class FingerprintOverlayService : Service() {
             if (a11y != null) {
                 a11y.preview(delayMs)
             } else {
-                ContextCompat.startForegroundService(
-                    c, intent(c).setAction(ACTION_PREVIEW).putExtra(EXTRA_DELAY_MS, delayMs)
-                )
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        c, intent(c).setAction(ACTION_PREVIEW).putExtra(EXTRA_DELAY_MS, delayMs)
+                    )
+                }
             }
         }
     }

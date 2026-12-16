@@ -123,14 +123,13 @@ private fun HomeTab(cur: FpSettings, change: Change) {
         GlassSwitchRow(
             stringResource(R.string.home_effects), stringResource(R.string.home_effects_desc), cur.enabled
         ) { on ->
-            val access = FxAccessibilityService.isEnabled(ctx)
-            val overlay = Settings.canDrawOverlays(ctx)
-            val needService = on && !access && overlay
-            change { it.copy(enabled = on, serviceEnabled = needService) }
-            when {
-                needService -> FingerprintOverlayService.start(ctx)
-                !on -> FingerprintOverlayService.stop(ctx)
-                !access && !overlay -> Toast.makeText(ctx, needMode, Toast.LENGTH_SHORT).show()
+            change { it.copy(enabled = on, serviceEnabled = on) }
+            if (on) {
+                // The service shows the status notification and keeps the process warm.
+                FingerprintOverlayService.start(ctx)
+                if (!canPlay(ctx)) Toast.makeText(ctx, needMode, Toast.LENGTH_SHORT).show()
+            } else {
+                FingerprintOverlayService.stop(ctx)
             }
         }
         GlassButton(stringResource(R.string.btn_test), Modifier.fillMaxWidth(), primary = true) {

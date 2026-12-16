@@ -16,7 +16,11 @@ import java.util.Locale
 
 /**
  * Plain Android View that renders the SAME painters as the Compose preview, without any Compose
- * composition. Built to stay visible on a slow or throttled (background) process:
+ * composition, and WITHOUT hardware acceleration: the overlay window is software-rendered. In a
+ * background process Android tears down the GPU (EGL) context, and the first hardware frame then
+ * has to rebuild it and reload shader programs, which measured at 3-4 SECONDS on a real device.
+ * A small translucent window is cheap to rasterize on the CPU, so the first frame appears at once.
+ * Built to stay visible on a slow or throttled (background) process:
  *  - progress advances by the frame delta, capped at ~34 ms, so a stalled frame never makes the
  *    animation skip ahead and finish unseen; a slow device just plays it a bit longer;
  *  - if 3 frames in a row are slow, the effect switches to the light variant for the rest of the
@@ -51,6 +55,8 @@ class OverlayAnimationView(context: Context) : View(context) {
     private var effLight = false
     private var adapted = false
     private var done = false
+    private var createdNanos = 0L
+    private var firstDrawMs = 0f
     private var savedPriority = Process.THREAD_PRIORITY_DEFAULT
 
     /**
@@ -83,6 +89,7 @@ class OverlayAnimationView(context: Context) : View(context) {
         this.onFinished = onFinished
         progress = 0f; lastNanos = 0L; frames = 0; sumDt = 0f; maxDt = 0f; slowStreak = 0
         adapted = false; done = false
+        createdNanos = System.nanoTime(); firstDrawMs = 0f
         effLight = light || SystemClock.elapsedRealtime() < preferLightUntil
     }
 
@@ -112,6 +119,7 @@ class OverlayAnimationView(context: Context) : View(context) {
         if (done) return
         val now = System.nanoTime()
         var dtMs = 0f
+        if (frames == 0) firstDrawMs = (now - createdNanos) / 1_000_000f
         if (lastNanos != 0L) {
             dtMs = (now - lastNanos) / 1_000_000f
             sumDt += dtMs
@@ -150,8 +158,8 @@ class OverlayAnimationView(context: Context) : View(context) {
             val n = frames - 1
             val avg = if (n > 0) sumDt / n else 0f
             stats?.invoke(
-                "%d frames, avg %.1f ms, worst %.0f ms%s".format(
-                    Locale.US, frames, avg, maxDt, if (adapted) ", auto-light" else ""
+                "%d frames, avg %.1f ms, worst %.0f ms, first draw %.0f ms%s".format(
+                    Locale.US, frames, avg, maxDt, firstDrawMs, if (adapted) ", auto-light" else ""
                 )
             )
             post { cb?.invoke() }

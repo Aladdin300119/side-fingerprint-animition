@@ -1,0 +1,10 @@
+# Baseline profile: ahead-of-time compile the hot overlay/draw path so a freshly started process
+# does not run it in the slow interpreter.
+Lcom/example/sidefp/**;
+HSPLcom/example/sidefp/anim/**;->**(**)**
+HSPLcom/example/sidefp/service/**;->**(**)**
+HSPLcom/example/sidefp/data/**;->**(**)**
+Landroidx/compose/ui/graphics/**;
+HSPLandroidx/compose/ui/graphics/**;->**(**)**
+HSPLandroidx/compose/ui/unit/**;->**(**)**
+HSPLandroidx/compose/ui/geometry/**;->**(**)**

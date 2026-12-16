@@ -14,13 +14,18 @@ import kotlinx.coroutines.launch
 /** Restarts the service after reboot if the user left it enabled. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val action = intent.action
+        if (action != Intent.ACTION_BOOT_COMPLETED &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            action != "android.intent.action.QUICKBOOT_POWERON"
+        ) return
         val app = context.applicationContext
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val wanted = SettingsRepository(app).settings.first().serviceEnabled
-                if (wanted && !FxAccessibilityService.isEnabled(app) && android.provider.Settings.canDrawOverlays(app)) {
+                // Effects on => run the foreground service (status notification + warm process),
+                // whether the accessibility service or the overlay permission does the drawing.
+                if (SettingsRepository(app).settings.first().enabled) {
                     FingerprintOverlayService.start(app)
                 }
             } finally {
