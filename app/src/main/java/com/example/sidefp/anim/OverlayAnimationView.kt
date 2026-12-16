@@ -53,6 +53,18 @@ class OverlayAnimationView(context: Context) : View(context) {
     private var done = false
     private var savedPriority = Process.THREAD_PRIORITY_DEFAULT
 
+    /**
+     * 30 fps cap done on the display's own vsync ticks: wait until >= 29 ms have passed since the
+     * last frame, then draw on the very next vsync. (postInvalidateDelayed(33) lands between two
+     * vsyncs and really gave ~22 fps.) Gives exactly every 2nd frame at 60 Hz, 3rd at 90, 4th at 120.
+     */
+    private val pacer = object : Runnable {
+        override fun run() {
+            if (done) return
+            if (System.nanoTime() - lastNanos >= 29_000_000L) invalidate() else postOnAnimation(this)
+        }
+    }
+
     fun configure(
         style: AnimStyle, color: Color, radiusPx: Float, opacity: Float,
         light: Boolean, capFps30: Boolean, aimDeg: Float, spread: Float, side: EdgeSide,
@@ -76,6 +88,7 @@ class OverlayAnimationView(context: Context) : View(context) {
 
     /** Stops drawing and drops the callbacks (used when the window is removed early). */
     fun cancel() {
+        removeCallbacks(pacer)
         done = true
         onFinished = null
         onStats = null
@@ -90,6 +103,7 @@ class OverlayAnimationView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(pacer)
         runCatching { Process.setThreadPriority(savedPriority) }
         super.onDetachedFromWindow()
     }
@@ -142,7 +156,7 @@ class OverlayAnimationView(context: Context) : View(context) {
             )
             post { cb?.invoke() }
         } else if (capFps30) {
-            postInvalidateDelayed(33L) // ~30 fps cap
+            postOnAnimation(pacer) // real 30 fps cap, aligned to vsync
         } else {
             postInvalidateOnAnimation() // display refresh rate (60/90/120 Hz)
         }
