@@ -18,11 +18,13 @@ import androidx.core.content.ContextCompat
 import com.example.sidefp.anim.BASE_RADIUS_DP
 import com.example.sidefp.anim.Fx
 import com.example.sidefp.anim.OverlayAnimationView
+import com.example.sidefp.anim.PainterWarmUp
 import com.example.sidefp.data.EdgeSide
 import com.example.sidefp.data.FpSettings
 import com.example.sidefp.data.SettingsRepository
 import com.example.sidefp.data.TriggerMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -73,6 +75,7 @@ class OverlayEngine(
         ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         registered = true
         collectJob = scope.launch { repo.settings.collect { cached = it } }
+        scope.launch(Dispatchers.Default) { PainterWarmUp.run() } // warm the code paths off the main thread
     }
 
     fun stop() {
@@ -148,6 +151,7 @@ class OverlayEngine(
         }
         val v = OverlayAnimationView(ctx)
         v.configure(s.style, Color(s.colorArgb), radius, s.opacity, s.lightEffects, s.capFps30, s.aimDeg, s.spread, s.side, durationMs, finish)
+        v.onStats = { note("done: $it") }
         try {
             wm.addView(v, lp)
         } catch (e: Exception) {
@@ -156,7 +160,8 @@ class OverlayEngine(
         }
         current = v
         note("overlay shown (${s.style.label})") // after addView, so it never delays drawing
-        dismissJob = scope.launch { delay(durationMs + 1500L); finish() }
+        // A slow device may stretch the run (frame deltas are capped), so the safety net is generous.
+        dismissJob = scope.launch { delay(durationMs * 3L + 1500L); finish() }
     }
 
     /** Smart power rules: Battery Saver -> light + 30 fps; low battery and unplugged -> light. */

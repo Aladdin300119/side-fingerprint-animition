@@ -1,6 +1,8 @@
 package com.example.sidefp.anim
 
 import android.content.Context
+import android.os.Process
+import android.os.SystemClock
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -10,12 +12,16 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.sidefp.data.EdgeSide
+import java.util.Locale
 
 /**
- * Plain Android View that renders the SAME painters as the Compose preview, but without any
- * Compose composition / Recomposer / lifecycle owners. That removes the cold-start cost and the
- * frame drops caused by composing inside a freshly created overlay window: the first frame is
- * drawn as soon as the window is attached, and each frame is driven by the Choreographer.
+ * Plain Android View that renders the SAME painters as the Compose preview, without any Compose
+ * composition. Built to stay visible on a slow or throttled (background) process:
+ *  - progress advances by the frame delta, capped at ~34 ms, so a stalled frame never makes the
+ *    animation skip ahead and finish unseen; a slow device just plays it a bit longer;
+ *  - if 3 frames in a row are slow, the effect switches to the light variant for the rest of the
+ *    run (and for the next 90 s), so it degrades gracefully instead of failing;
+ *  - the UI thread gets display priority while the overlay is attached.
  */
 class OverlayAnimationView(context: Context) : View(context) {
     private val drawScope = CanvasDrawScope()
@@ -33,12 +39,24 @@ class OverlayAnimationView(context: Context) : View(context) {
     private var durationMs = 1000
     private var onFinished: (() -> Unit)? = null
 
-    private var startNanos = 0L
+    /** Called once when the run ends, with a one-line frame report (shown as "Last event"). */
+    var onStats: ((String) -> Unit)? = null
+
+    private var progress = 0f
+    private var lastNanos = 0L
+    private var frames = 0
+    private var sumDt = 0f
+    private var maxDt = 0f
+    private var slowStreak = 0
+    private var effLight = false
+    private var adapted = false
     private var done = false
+    private var savedPriority = Process.THREAD_PRIORITY_DEFAULT
 
     fun configure(
         style: AnimStyle, color: Color, radiusPx: Float, opacity: Float,
-        light: Boolean, capFps30: Boolean, aimDeg: Float, spread: Float, side: EdgeSide, durationMs: Int, onFinished: () -> Unit
+        light: Boolean, capFps30: Boolean, aimDeg: Float, spread: Float, side: EdgeSide,
+        durationMs: Int, onFinished: () -> Unit
     ) {
         this.style = style
         this.color = color
@@ -51,21 +69,51 @@ class OverlayAnimationView(context: Context) : View(context) {
         this.side = side
         this.durationMs = durationMs.coerceAtLeast(200)
         this.onFinished = onFinished
-        startNanos = 0L
-        done = false
+        progress = 0f; lastNanos = 0L; frames = 0; sumDt = 0f; maxDt = 0f; slowStreak = 0
+        adapted = false; done = false
+        effLight = light || SystemClock.elapsedRealtime() < preferLightUntil
     }
 
-    /** Stops drawing and drops the callback (used when the window is removed early). */
+    /** Stops drawing and drops the callbacks (used when the window is removed early). */
     fun cancel() {
         done = true
         onFinished = null
+        onStats = null
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        runCatching {
+            savedPriority = Process.getThreadPriority(Process.myTid())
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        runCatching { Process.setThreadPriority(savedPriority) }
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
         if (done) return
         val now = System.nanoTime()
-        if (startNanos == 0L) startNanos = now // t = 0 exactly at the first drawn frame
-        val t = ((now - startNanos) / 1_000_000f / durationMs).coerceIn(0f, 1f)
+        var dtMs = 0f
+        if (lastNanos != 0L) {
+            dtMs = (now - lastNanos) / 1_000_000f
+            sumDt += dtMs
+            if (dtMs > maxDt) maxDt = dtMs
+            val expected = if (capFps30) 33.3f else 1000f / (display?.refreshRate ?: 60f)
+            slowStreak = if (dtMs > expected * 1.7f) slowStreak + 1 else 0
+            if (!effLight && slowStreak >= 3) {
+                effLight = true
+                adapted = true
+                preferLightUntil = SystemClock.elapsedRealtime() + 90_000L
+            }
+        }
+        lastNanos = now
+        frames++
+        progress = (progress + minOf(dtMs, 34f) / durationMs).coerceAtMost(1f)
+        val t = progress
 
         val w = width.toFloat()
         val h = height.toFloat()
@@ -73,7 +121,7 @@ class OverlayAnimationView(context: Context) : View(context) {
         val frame = Frame(
             center = Offset(if (left) 0f else w, h * 0.5f),
             dir = if (left) 1f else -1f,
-            radius = radiusPx, color = color, opacity = opacity, light = light
+            radius = radiusPx, color = color, opacity = opacity, light = effLight
         )
         drawScope.draw(density, LayoutDirection.Ltr, Canvas(canvas), Size(w, h)) {
             Fx.draw(this, style, t, frame, aimDeg, spread)
@@ -82,12 +130,26 @@ class OverlayAnimationView(context: Context) : View(context) {
         if (t >= 1f) {
             done = true
             val cb = onFinished
+            val stats = onStats
             onFinished = null
+            onStats = null
+            val n = frames - 1
+            val avg = if (n > 0) sumDt / n else 0f
+            stats?.invoke(
+                "%d frames, avg %.1f ms, worst %.0f ms%s".format(
+                    Locale.US, frames, avg, maxDt, if (adapted) ", auto-light" else ""
+                )
+            )
             post { cb?.invoke() }
         } else if (capFps30) {
             postInvalidateDelayed(33L) // ~30 fps cap
         } else {
             postInvalidateOnAnimation() // display refresh rate (60/90/120 Hz)
         }
+    }
+
+    private companion object {
+        /** After a slow run, the next runs start in light mode until this time (elapsedRealtime). */
+        @Volatile var preferLightUntil = 0L
     }
 }
