@@ -9,11 +9,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
- * Newest-first event log, shown in the app and PERSISTED, so it survives the process being killed:
- * after the app is swiped away you can still see which broadcasts arrived and whether the process
- * was restarted (a new "engine started, pid ..." line).
+ * Newest-first event log, shown in the app and PERSISTED, so it survives the process being killed.
+ * post() only captures a timestamp and hands the rest (formatting, list update, disk write) to a
+ * low-priority background thread: logging never delays the animation on the main thread.
  */
 object Diagnostics {
     private const val PREFS = "diag"
@@ -26,6 +27,13 @@ object Diagnostics {
     private val _history = MutableStateFlow(listOf(EMPTY))
     val history: StateFlow<List<String>> = _history.asStateFlow()
 
+    private val io = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fpfx-diag").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
+    }
+    private val clock = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
+
     fun init(ctx: Context) {
         if (prefs != null) return
         synchronized(lock) {
@@ -37,15 +45,20 @@ object Diagnostics {
         }
     }
 
-    /** Returns the time-stamped message. */
-    fun post(msg: String): String {
-        val stamped = "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())}  $msg"
-        synchronized(lock) {
-            val list = (listOf(stamped) + _history.value.filter { it != EMPTY }).take(MAX)
-            _history.value = list
-            prefs?.edit()?.putString(KEY, list.joinToString("\n"))?.apply()
+    /** "HH:mm:ss  message" for a timestamp taken earlier (used for the notification text). */
+    fun format(timestamp: Long, msg: String): String = "${clock.get()!!.format(Date(timestamp))}  $msg"
+
+    /** Non-blocking. */
+    fun post(msg: String) {
+        val ts = System.currentTimeMillis()
+        io.execute {
+            val stamped = format(ts, msg)
+            synchronized(lock) {
+                val list = (listOf(stamped) + _history.value.filter { it != EMPTY }).take(MAX)
+                _history.value = list
+                prefs?.edit()?.putString(KEY, list.joinToString("\n"))?.apply()
+            }
+            Log.d("FpFx", msg)
         }
-        Log.d("FpFx", msg)
-        return stamped
     }
 }

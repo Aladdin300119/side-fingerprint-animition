@@ -104,9 +104,10 @@ class FingerprintOverlayService : Service() {
 
     /** Updates the app's "last event" line and the ongoing notification (off the main thread). */
     private fun note(msg: String) {
-        val stamped = Diagnostics.post(msg)
+        Diagnostics.post(msg)
+        val ts = System.currentTimeMillis()
         scope.launch(Dispatchers.Default) {
-            nm.notify(NOTIF_ID, buildNotification(stamped))
+            nm.notify(NOTIF_ID, buildNotification(Diagnostics.format(ts, msg)))
         }
     }
 

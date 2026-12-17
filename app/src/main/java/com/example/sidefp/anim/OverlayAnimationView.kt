@@ -1,6 +1,7 @@
 package com.example.sidefp.anim
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Process
 import android.os.SystemClock
@@ -40,6 +41,9 @@ class OverlayRoot(context: Context) : FrameLayout(context) {
     /** Replays the current run from the start inside the SAME window. False if the run already ended. */
     fun restart(): Boolean = anim.restart()
 
+    /** Builds the painter and its shaders ahead of time (call while idle, never during an event). */
+    fun prewarm(style: AnimStyle, colorArgb: Int) = anim.prewarm(style, colorArgb)
+
     fun cancel() = anim.cancel()
 }
 
@@ -54,6 +58,7 @@ class OverlayRoot(context: Context) : FrameLayout(context) {
 class OverlayAnimationView(context: Context) : View(context) {
     private val frame = Frame()
     private var painter: AnimationPainter? = null
+    private var painterStyle: AnimStyle? = null
 
     private var capFps30 = false
     private var aimDeg = 0f
@@ -93,7 +98,11 @@ class OverlayAnimationView(context: Context) : View(context) {
         light: Boolean, capFps30: Boolean, aimDeg: Float, spread: Float, side: EdgeSide,
         durationMs: Int, hardware: Boolean, onFinished: () -> Unit
     ) {
-        painter = style.newPainter() // a fresh painter per run: its Paints/shaders are built once, here
+        // Reuse the painter (and its already-built shaders) when the style did not change.
+        if (painter == null || painterStyle != style) {
+            painter = style.newPainter()
+            painterStyle = style
+        }
         frame.rgb = colorArgb and 0xFFFFFF
         frame.radius = radiusPx
         frame.opacity = opacity
@@ -110,7 +119,9 @@ class OverlayAnimationView(context: Context) : View(context) {
     }
 
     private fun resetRun() {
-        progress = 0f; lastNanos = 0L; frames = 0; sumDt = 0f; maxDt = 0f; slowStreak = 0
+        // Start slightly into the timeline: t = 0 is fully transparent in most styles, so the very
+        // first frame would be blank. START_T makes the first drawn frame already visible.
+        progress = START_T; lastNanos = 0L; frames = 0; sumDt = 0f; maxDt = 0f; slowStreak = 0
         adapted = false; done = false; firstDrawMs = 0f
         createdNanos = System.nanoTime()
     }
@@ -122,6 +133,26 @@ class OverlayAnimationView(context: Context) : View(context) {
         resetRun()
         invalidate()
         return true
+    }
+
+    /** Pre-builds painter + shaders by drawing one tiny frame off-screen. Idle-time only. */
+    fun prewarm(style: AnimStyle, colorArgb: Int) {
+        if (painter != null && painterStyle == style && frame.rgb == (colorArgb and 0xFFFFFF)) return
+        val p = style.newPainter()
+        painter = p
+        painterStyle = style
+        frame.rgb = colorArgb and 0xFFFFFF
+        frame.radius = 24f
+        frame.cx = 0f
+        frame.cy = 24f
+        frame.dir = 1f
+        frame.light = false
+        frame.opacity = 1f
+        runCatching {
+            val bmp = Bitmap.createBitmap(32, 48, Bitmap.Config.ARGB_8888)
+            p.draw(Canvas(bmp), 0.5f, frame) // builds the unit shaders for this color
+            bmp.recycle()
+        }
     }
 
     /** Stops drawing and drops the callbacks (used when the window is removed early). */
@@ -212,6 +243,8 @@ class OverlayAnimationView(context: Context) : View(context) {
     }
 
     private companion object {
+        const val START_T = 0.05f
+
         /** After a slow run, the next runs start in light mode until this time (elapsedRealtime). */
         @Volatile var preferLightUntil = 0L
     }

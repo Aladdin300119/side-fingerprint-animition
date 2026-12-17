@@ -40,12 +40,16 @@ import kotlin.math.roundToInt
  * Must be used from the main thread.
  *
  * Event rules:
- *  - USER_PRESENT (unlock) ALWAYS plays the effect from the start: a running overlay is replayed in
- *    place when it is really being drawn, otherwise (it was added behind the lock screen and never
- *    drawn) it is replaced by a fresh window. Every restart is logged with its reason.
+ *  - USER_PRESENT (unlock) ALWAYS plays the effect from the start: a running overlay that is really
+ *    being drawn is replayed IN PLACE (no window calls at all); otherwise a fresh window is added.
+ *    Every restart is logged with its reason.
  *  - SCREEN_ON with the lock screen showing is skipped for plain app overlays: they sit BELOW the
  *    lock screen, so such a window would be hidden anyway (and Samsung would post its "displaying
  *    over other apps" notice for nothing). The accessibility overlay is not affected.
+ *
+ * Speed: one spare OverlayRoot (view + painter + shaders already built) is kept ready while idle,
+ * so showing an effect is just "configure + addView". The window that gets replaced is removed
+ * AFTER the new one is added, and logging/power checks never run before the animation starts.
  */
 class OverlayEngine(
     private val ctx: Context,
@@ -65,6 +69,8 @@ class OverlayEngine(
 
     @Volatile private var cached: FpSettings? = null
     private var current: OverlayRoot? = null
+    /** Detached, pre-built root ready to be shown. */
+    private var spare: OverlayRoot? = null
     private var currentDurationMs = 0
     private var dismissJob: Job? = null
     private var collectJob: Job? = null
@@ -91,6 +97,8 @@ class OverlayEngine(
                 Intent.ACTION_SCREEN_OFF -> {
                     logEvent("SCREEN_OFF")
                     remove()
+                    prepareSpare(cached) // idle moment: have the next window ready
+                    scope.launch(Dispatchers.Default) { refreshPowerState() } // ready before the next wake
                 }
             }
         }
@@ -101,10 +109,18 @@ class OverlayEngine(
         // These are protected system broadcasts, so EXPORTED cannot be spoofed by other apps.
         ContextCompat.registerReceiver(ctx, receiver, screenFilter, ContextCompat.RECEIVER_EXPORTED)
         registered = true
-        collectJob = scope.launch { repo.settings.collect { cached = it } }
+        collectJob = scope.launch {
+            repo.settings.collect {
+                cached = it
+                prepareSpare(it)
+            }
+        }
         Diagnostics.init(appCtx)
         Diagnostics.post("[$tag] engine started, pid ${Process.myPid()}")
-        scope.launch(Dispatchers.Default) { PainterWarmUp.run() } // CPU-only warm-up of the painter code
+        scope.launch(Dispatchers.Default) {
+            refreshPowerState()
+            PainterWarmUp.run() // CPU-only warm-up of the painter code
+        }
     }
 
     fun stop() {
@@ -115,6 +131,7 @@ class OverlayEngine(
         collectJob?.cancel()
         collectJob = null
         remove()
+        spare = null
     }
 
     /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
@@ -141,24 +158,27 @@ class OverlayEngine(
                 return@launch
             }
 
+            var reason: String? = null
             val running = current
             if (!force && running != null) {
                 if (source != TriggerMode.UNLOCK) {
                     note("animation already running, kept it")
                     return@launch
                 }
-                // Unlock: always replay from the start.
+                // Unlock: always replay from the start. If the window is alive and has drawn at least
+                // one frame, replay it IN PLACE: no window-manager calls while the lock screen is
+                // animating away (those used to block the main thread for ~1 s).
                 val frames = running.framesDrawn
-                val pct = (running.progress * 100).roundToInt()
-                if (frames >= 3 && running.restart()) {
-                    note("restart: USER_PRESENT replayed the running overlay ($pct% done, $frames frames)")
+                if (frames >= 1 && running.restart()) {
                     armSafetyNet(running, currentDurationMs)
+                    note("restart: USER_PRESENT replayed the running overlay ($frames frames drawn)")
                     return@launch
                 }
-                note("restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window")
-                // falls through: show() removes the old window and adds a fresh one
+                reason = "restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window"
+                // falls through: show() adds a fresh window, then removes the old one
             }
             show(s) { onDone(s) }
+            reason?.let { note(it) } // logged after the window is up, never before
         }
     }
 
@@ -170,7 +190,6 @@ class OverlayEngine(
             note("skipped: not portrait"); onDone(); return
         }
         val s = adapt(requested)
-        remove()
 
         val radius = BASE_RADIUS_DP * ctx.resources.displayMetrics.density * s.scale
         val (sw, sh) = screenSize()
@@ -202,28 +221,34 @@ class OverlayEngine(
             }
         }
 
+        val root = spare?.also { spare = null } ?: OverlayRoot(ctx) // pre-built: no view/painter/shader creation here
         var finished = false
         val finish: () -> Unit = {
             if (!finished) {
                 finished = true
-                remove()
+                if (current === root) remove() // a stale finish must never remove a newer window
                 onDone()
             }
         }
-        val root = OverlayRoot(ctx)
         root.configure(
             s.style, s.colorArgb, radius, s.opacity, s.lightEffects, s.capFps30,
             s.aimDeg, s.spread, s.side, durationMs, hardware, finish
         )
         root.onStats = { stats -> note("done: $stats") }
+
+        val old = current
+        current = null
         try {
             wm.addView(root, lp)
         } catch (e: Exception) {
+            current = old
+            if (spare == null) spare = root
             note("addView failed: ${e.javaClass.simpleName}")
             onDone(); return
         }
         current = root
         currentDurationMs = durationMs
+        old?.let { detach(it) } // the replaced window goes away AFTER the new one is up
         note("overlay shown (${s.style.label}, ${if (hardware) "gpu" else "cpu"})") // after addView: never delays drawing
         armSafetyNet(root, durationMs)
         // Tells us for certain whether the window is being drawn at all.
@@ -242,26 +267,48 @@ class OverlayEngine(
         }
     }
 
-    /** Smart power rules: Battery Saver -> light + 30 fps; low battery and unplugged -> light. */
-    private fun adapt(s: FpSettings): FpSettings {
-        if (!s.smartPower) return s
+    /** Keeps one detached, fully built root ready (view + painter + shaders for the current style/color). */
+    private fun prepareSpare(s: FpSettings?) {
+        val settings = s ?: return
+        val r = spare ?: OverlayRoot(ctx).also { spare = it }
+        r.prewarm(settings.style, settings.colorArgb)
+    }
+
+    @Volatile private var powerSave = false
+    @Volatile private var lowBattery = false
+
+    /** Reads Battery Saver / battery level. Cheap, but done off the hot path (start and screen off). */
+    private fun refreshPowerState() {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-        if (pm.isPowerSaveMode) return s.copy(lightEffects = true, capFps30 = true)
-        val i = ctx.registerReceiver(null, batteryFilter) ?: return s
+        powerSave = pm.isPowerSaveMode
+        val i = ctx.registerReceiver(null, batteryFilter)
+        if (i == null) { lowBattery = false; return }
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
         val pct = if (level >= 0 && scale > 0) level * 100 / scale else 100
-        return if (!plugged && pct <= 15) s.copy(lightEffects = true) else s
+        lowBattery = !plugged && pct <= 15
+    }
+
+    /** Smart power rules: Battery Saver -> light + 30 fps; low battery and unplugged -> light. */
+    private fun adapt(s: FpSettings): FpSettings = when {
+        !s.smartPower -> s
+        powerSave -> s.copy(lightEffects = true, capFps30 = true)
+        lowBattery -> s.copy(lightEffects = true)
+        else -> s
+    }
+
+    /** Removes the window and keeps the (now detached) root as the next spare. */
+    private fun detach(root: OverlayRoot) {
+        root.cancel()
+        val removed = runCatching { wm.removeViewImmediate(root) }.isSuccess
+        if (removed && spare == null) spare = root
     }
 
     fun remove() {
         dismissJob?.cancel()
         dismissJob = null
-        current?.let {
-            it.cancel()
-            runCatching { wm.removeViewImmediate(it) }
-        }
+        current?.let { detach(it) }
         current = null
     }
 
