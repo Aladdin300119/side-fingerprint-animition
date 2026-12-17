@@ -1,5 +1,6 @@
 package com.example.sidefp.service
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -38,9 +39,13 @@ import kotlin.math.roundToInt
  * (TYPE_APPLICATION_OVERLAY) and the accessibility service (TYPE_ACCESSIBILITY_OVERLAY).
  * Must be used from the main thread.
  *
- * Hot path, in order: broadcast -> cached settings (no disk) -> window + view creation -> first
- * frame. Settings are cached in memory, filters are built once, painters are warmed up off-thread,
- * and each run is rasterized on the CPU in the background, on the GPU only while our UI is visible (see RenderPolicy).
+ * Event rules:
+ *  - USER_PRESENT (unlock) ALWAYS plays the effect from the start: a running overlay is replayed in
+ *    place when it is really being drawn, otherwise (it was added behind the lock screen and never
+ *    drawn) it is replaced by a fresh window. Every restart is logged with its reason.
+ *  - SCREEN_ON with the lock screen showing is skipped for plain app overlays: they sit BELOW the
+ *    lock screen, so such a window would be hidden anyway (and Samsung would post its "displaying
+ *    over other apps" notice for nothing). The accessibility overlay is not affected.
  */
 class OverlayEngine(
     private val ctx: Context,
@@ -52,11 +57,15 @@ class OverlayEngine(
 ) {
     private val appCtx = ctx.applicationContext
     private val tag = if (windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) "a11y" else "svc"
+    /** Plain app overlays sit BELOW the lock screen: while it is showing they are hidden and never drawn. */
+    private val isAppOverlay = windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+    private val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     private val repo = SettingsRepository(ctx)
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     @Volatile private var cached: FpSettings? = null
     private var current: OverlayRoot? = null
+    private var currentDurationMs = 0
     private var dismissJob: Job? = null
     private var collectJob: Job? = null
     private var registered = false
@@ -98,11 +107,6 @@ class OverlayEngine(
         scope.launch(Dispatchers.Default) { PainterWarmUp.run() } // CPU-only warm-up of the painter code
     }
 
-    /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
-    private fun logEvent(name: String) {
-        if (!suppressed()) Diagnostics.post("[$tag] $name")
-    }
-
     fun stop() {
         if (registered) {
             runCatching { ctx.unregisterReceiver(receiver) }
@@ -113,6 +117,11 @@ class OverlayEngine(
         remove()
     }
 
+    /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
+    private fun logEvent(name: String) {
+        if (!suppressed()) Diagnostics.post("[$tag] $name")
+    }
+
     /** Test run: ignores trigger mode. [onDone] gets the settings that were used. */
     fun preview(delayMs: Long, onDone: (FpSettings) -> Unit) = trigger(TriggerMode.BOTH, true, delayMs, onDone)
 
@@ -120,14 +129,36 @@ class OverlayEngine(
         if (!force && suppressed()) return // the other engine (accessibility) handles it
         scope.launch {
             if (delayMs > 0L) delay(delayMs)
-            if (!force && current != null) {
-                note("animation already running, kept it")
+
+            if (!force && source == TriggerMode.SCREEN_ON && isAppOverlay && keyguard.isKeyguardLocked) {
+                note("wake skipped: lock screen hides app overlays")
                 return@launch
             }
             val s = cached ?: repo.settings.first()
             val allowed = force || (s.enabled && (s.trigger == TriggerMode.BOTH || s.trigger == source))
-            if (allowed) show(s) { onDone(s) }
-            else note(if (!s.enabled) "ignored: effects are switched off" else "ignored: trigger mode is ${s.trigger.name}")
+            if (!allowed) {
+                note(if (!s.enabled) "ignored: effects are switched off" else "ignored: trigger mode is ${s.trigger.name}")
+                return@launch
+            }
+
+            val running = current
+            if (!force && running != null) {
+                if (source != TriggerMode.UNLOCK) {
+                    note("animation already running, kept it")
+                    return@launch
+                }
+                // Unlock: always replay from the start.
+                val frames = running.framesDrawn
+                val pct = (running.progress * 100).roundToInt()
+                if (frames >= 3 && running.restart()) {
+                    note("restart: USER_PRESENT replayed the running overlay ($pct% done, $frames frames)")
+                    armSafetyNet(running, currentDurationMs)
+                    return@launch
+                }
+                note("restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window")
+                // falls through: show() removes the old window and adds a fresh one
+            }
+            show(s) { onDone(s) }
         }
     }
 
@@ -149,6 +180,9 @@ class OverlayEngine(
 
         // GPU only while our UI is on screen, CPU (software window) in the background: see RenderPolicy.
         val hardware = RenderPolicy.useHardware()
+        // Window flags: never focusable or touchable (a pure visual layer), laid out against the real
+        // screen (not the system bars). The type decides the z-order: app overlays are above apps and
+        // the launcher but BELOW the lock screen; accessibility overlays are not.
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -162,6 +196,7 @@ class OverlayEngine(
             title = "FingerprintFx"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0 // never shift the window for status/navigation bars
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -188,9 +223,23 @@ class OverlayEngine(
             onDone(); return
         }
         current = root
+        currentDurationMs = durationMs
         note("overlay shown (${s.style.label}, ${if (hardware) "gpu" else "cpu"})") // after addView: never delays drawing
-        // A slow device may stretch the run (frame deltas are capped), so the safety net is generous.
-        dismissJob = scope.launch { delay(durationMs * 3L + 1500L); finish() }
+        armSafetyNet(root, durationMs)
+        // Tells us for certain whether the window is being drawn at all.
+        scope.launch {
+            delay(900)
+            if (current === root && root.framesDrawn == 0) note("window not drawing 0.9 s after it was added (hidden?)")
+        }
+    }
+
+    /** (Re)arms the removal timer. A slow device may stretch a run, so it is generous. */
+    private fun armSafetyNet(root: OverlayRoot, durationMs: Int) {
+        dismissJob?.cancel()
+        dismissJob = scope.launch {
+            delay(durationMs * 3L + 6000L)
+            if (current === root) remove()
+        }
     }
 
     /** Smart power rules: Battery Saver -> light + 30 fps; low battery and unplugged -> light. */

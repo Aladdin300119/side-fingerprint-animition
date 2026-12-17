@@ -26,12 +26,19 @@ class OverlayRoot(context: Context) : FrameLayout(context) {
         set(value) { anim.onStats = value }
 
     val firstDrawMs: Float get() = anim.firstDrawMs
+    /** 0..1, advances only while frames are really being drawn. */
+    val progress: Float get() = anim.progressNow
+    /** Frames drawn so far in this run: 0 means the window is not being drawn (hidden / not shown yet). */
+    val framesDrawn: Int get() = anim.framesDrawn
 
     fun configure(
         style: AnimStyle, colorArgb: Int, radiusPx: Float, opacity: Float,
         light: Boolean, capFps30: Boolean, aimDeg: Float, spread: Float, side: EdgeSide,
         durationMs: Int, hardware: Boolean, onFinished: () -> Unit
     ) = anim.configure(style, colorArgb, radiusPx, opacity, light, capFps30, aimDeg, spread, side, durationMs, hardware, onFinished)
+
+    /** Replays the current run from the start inside the SAME window. False if the run already ended. */
+    fun restart(): Boolean = anim.restart()
 
     fun cancel() = anim.cancel()
 }
@@ -59,6 +66,8 @@ class OverlayAnimationView(context: Context) : View(context) {
     var onStats: ((String) -> Unit)? = null
     var firstDrawMs = 0f
         private set
+    val progressNow: Float get() = progress
+    val framesDrawn: Int get() = frames
 
     private var progress = 0f
     private var lastNanos = 0L
@@ -96,10 +105,23 @@ class OverlayAnimationView(context: Context) : View(context) {
         this.durationMs = durationMs.coerceAtLeast(200)
         this.hardware = hardware
         this.onFinished = onFinished
+        resetRun()
+        applyGeometry()
+    }
+
+    private fun resetRun() {
         progress = 0f; lastNanos = 0L; frames = 0; sumDt = 0f; maxDt = 0f; slowStreak = 0
         adapted = false; done = false; firstDrawMs = 0f
         createdNanos = System.nanoTime()
-        applyGeometry()
+    }
+
+    /** Replays from t = 0 in the same window; callbacks stay attached. Returns false if the run is over. */
+    fun restart(): Boolean {
+        if (done || painter == null) return false
+        removeCallbacks(pacer)
+        resetRun()
+        invalidate()
+        return true
     }
 
     /** Stops drawing and drops the callbacks (used when the window is removed early). */

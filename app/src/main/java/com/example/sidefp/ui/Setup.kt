@@ -74,7 +74,8 @@ fun requestBatteryExemption(ctx: Context) {
 }
 
 private class SetupState(val access: Boolean, val overlay: Boolean, val notif: Boolean, val battery: Boolean) {
-    val modeOk get() = access || overlay
+    // The plain overlay permission is only a fallback: lock screens hide app overlays, Accessibility is the real mode.
+    val modeOk get() = access
     val total = 3
     val done get() = listOf(modeOk, notif, battery).count { it }
     val complete get() = done == total
