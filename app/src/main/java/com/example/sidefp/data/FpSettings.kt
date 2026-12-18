@@ -35,9 +35,10 @@ data class FpSettings(
     val aimDeg: Float = 0f,
     /** 1.0 = full round effect, lower = narrower beam (squashed perpendicular to the aim). */
     val spread: Float = 1f,
-    val trigger: TriggerMode = TriggerMode.BOTH,
-    /** Fewer particles, no glow/chromatic/gradient passes: cheaper frames at full refresh rate. */
-    val lightEffects: Boolean = true,
+    /** Default: play on unlock (the moment the effect is actually visible behind a lock screen). */
+    val trigger: TriggerMode = TriggerMode.UNLOCK,
+    /** Fewer particles, no glow/chromatic/gradient passes. Default OFF = full, normal effects. */
+    val lightEffects: Boolean = false,
     /** Limit redraws to ~30 fps. */
     val capFps30: Boolean = true,
     /** Auto-lighten effects when Battery Saver is on or the battery is low and not charging. */

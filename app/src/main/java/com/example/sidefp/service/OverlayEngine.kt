@@ -11,6 +11,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -31,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -40,7 +42,8 @@ import kotlin.math.roundToInt
  * Must be used from the main thread.
  *
  * Event rules:
- *  - USER_PRESENT (unlock) ALWAYS plays the effect from the start. A running overlay is replayed in
+ *  - USER_PRESENT (unlock) ALWAYS plays the effect from the start. When it arrives within 500 ms of
+ *    SCREEN_ON, a 150 ms pause precedes the window-manager calls (lock-screen teardown race). A running overlay is replayed in
  *    place ONLY while it is healthy (>= 3 frames drawn and no recent gap); otherwise (never drawn,
  *    too young, lagging) a clean new window is added and the old one removed. Each restart is logged
  *    with its reason.
@@ -48,9 +51,18 @@ import kotlin.math.roundToInt
  *    lock screen, so such a window would be hidden anyway (and Samsung would post its "displaying
  *    over other apps" notice for nothing). The accessibility overlay is not affected.
  *
- * Safety: every window has a hard deadline (natural duration + MAX_OVERRUN_MS) and a frame-stall
- * watchdog that replaces a stuck window once. Removing a window cancels its deadline, its watchdog
- * and its frame callbacks, so nothing can leave a frozen frame on screen.
+ * Safety:
+ *  - every window has a hard deadline (natural duration + MAX_OVERRUN_MS);
+ *  - a frame-stall watchdog. A stall within 2 s after USER_PRESENT is NEVER answered with another
+ *    window (every replacement costs window-manager calls during the lock-screen animation and made
+ *    things worse): it is only logged and the window is cleared soon. Other stalls are replaced once. A watchdog poll that itself wakes up late means the main thread
+ *    was blocked, so it is not counted as a stall;
+ *  - removing a window cancels its deadline, its watchdog and its frame callbacks.
+ *
+ * Renderer (accessibility engine only): RenderPolicy stays as is (GPU only while the app UI is
+ * visible, CPU otherwise). On top of it, when a CPU window stalls, the next accessibility windows
+ * try the GPU for GPU_TRIAL_MS; if a GPU window stalls too, the GPU is banned for GPU_BAN_MS and the
+ * CPU is used again. A GPU window that completes keeps the GPU preferred. Every switch is logged.
  *
  * Speed: one spare OverlayRoot (view + painter + shaders already built) is kept ready while idle,
  * so showing an effect is just "configure + addView". The window that gets replaced is removed
@@ -77,12 +89,22 @@ class OverlayEngine(
     /** Detached, pre-built root ready to be shown. */
     private var spare: OverlayRoot? = null
     private var currentDurationMs = 0
+    private var currentHardware = false
+    /** elapsedRealtime of the hard deadline of the current window. */
+    private var deadlineAt = 0L
     /** Ends the current run properly: removes the window AND reports completion to the caller. */
     private var currentFinish: (() -> Unit)? = null
     private var dismissJob: Job? = null
     private var stallJob: Job? = null
     private var collectJob: Job? = null
     private var registered = false
+
+    /** elapsedRealtime of the last USER_PRESENT this engine handled (0 = none yet). */
+    private var lastUnlockAt = 0L
+    /** uptimeMillis of the last ACTION_SCREEN_ON (0 = none yet). */
+    private var lastScreenOnMs = 0L
+    private var gpuTrialUntil = 0L
+    private var gpuBanUntil = 0L
 
     private companion object {
         /** Extra time allowed after the natural duration before the window is force-removed. */
@@ -91,6 +113,18 @@ class OverlayEngine(
         const val STALL_POLL_MS = 120L
         /** No frame for this long while running = stalled. */
         const val STALL_MS = 400L
+        /** A poll that wakes up this much later than planned means the main thread was blocked. */
+        const val POLL_LATE_MS = 250L
+        /** A stall that happens within this time after USER_PRESENT never triggers a replacement window. */
+        const val NEAR_UNLOCK_MS = 2000L
+        /** USER_PRESENT arriving this soon after SCREEN_ON means the lock screen is still being torn down. */
+        const val UNLOCK_AFTER_WAKE_MS = 500L
+        /** Pause before touching the window manager in that case (lock-screen teardown race, seen on the A16 4G). */
+        const val UNLOCK_RACE_DELAY_MS = 150L
+        /** A stalled unlock window is cleared after at most this long. */
+        const val SHORT_CLEAR_MS = 700L
+        const val GPU_TRIAL_MS = 10 * 60_000L
+        const val GPU_BAN_MS = 10 * 60_000L
     }
 
     private val screenFilter = IntentFilter().apply {
@@ -104,6 +138,7 @@ class OverlayEngine(
         override fun onReceive(c: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_ON -> {
+                    lastScreenOnMs = SystemClock.uptimeMillis()
                     logEvent("SCREEN_ON")
                     trigger(TriggerMode.SCREEN_ON, false, 0L) {}
                 }
@@ -163,6 +198,7 @@ class OverlayEngine(
         if (!force && suppressed()) return // the other engine (accessibility) handles it
         scope.launch {
             if (delayMs > 0L) delay(delayMs)
+            if (!force && source == TriggerMode.UNLOCK) lastUnlockAt = SystemClock.elapsedRealtime()
 
             if (!force && source == TriggerMode.SCREEN_ON && isAppOverlay && keyguard.isKeyguardLocked) {
                 note("wake skipped: lock screen hides app overlays")
@@ -200,6 +236,13 @@ class OverlayEngine(
                     else -> "restart: USER_PRESENT, old overlay lagging ($frames frames, $idle ms since last frame) -> new window"
                 }
             }
+            // Unlock arriving within 500 ms of the wake: the lock screen is still being torn down.
+            // Give it 150 ms before the window-manager calls (add/remove window).
+            if (!force && source == TriggerMode.UNLOCK &&
+                SystemClock.uptimeMillis() - lastScreenOnMs < UNLOCK_AFTER_WAKE_MS
+            ) {
+                delay(UNLOCK_RACE_DELAY_MS)
+            }
             show(s, done)
             reason?.let { note(it) } // logged after the window is up, never before
         }
@@ -220,8 +263,11 @@ class OverlayEngine(
         val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
         val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
 
-        // GPU only while our UI is on screen, CPU (software window) in the background: see RenderPolicy.
-        val hardware = RenderPolicy.useHardware()
+        // RenderPolicy: GPU only while our UI is on screen, CPU in the background. Accessibility
+        // windows may additionally run a GPU trial after a CPU window stalled (see class comment).
+        val now = SystemClock.elapsedRealtime()
+        val gpuTrial = !isAppOverlay && now < gpuTrialUntil && now >= gpuBanUntil
+        val hardware = RenderPolicy.useHardware() || gpuTrial
         // Window flags: never focusable or touchable (a pure visual layer), laid out against the real
         // screen (not the system bars). The type decides the z-order: app overlays are above apps and
         // the launcher but BELOW the lock screen; accessibility overlays are not.
@@ -257,7 +303,13 @@ class OverlayEngine(
             s.style, s.colorArgb, radius, s.opacity, s.lightEffects, s.capFps30,
             s.aimDeg, s.spread, s.side, durationMs, hardware, finish
         )
-        root.onStats = { stats -> note("done: $stats") }
+        root.onStats = { stats ->
+            note("done: $stats")
+            // A GPU window that completed normally: keep preferring the GPU for the accessibility engine.
+            if (hardware && !isAppOverlay && !RenderPolicy.useHardware()) {
+                gpuTrialUntil = SystemClock.elapsedRealtime() + GPU_TRIAL_MS
+            }
+        }
 
         val old = current
         current = null
@@ -271,6 +323,7 @@ class OverlayEngine(
         }
         current = root
         currentDurationMs = durationMs
+        currentHardware = hardware
         currentFinish = finish
         old?.let { detach(it) } // the replaced window goes away AFTER the new one is up
         note("overlay shown (${s.style.label}, ${if (hardware) "gpu" else "cpu"})") // after addView: never delays drawing
@@ -283,38 +336,82 @@ class OverlayEngine(
      * if the end event never comes (frames stalled, window hidden...). Re-armed on every replay.
      */
     private fun armSafetyNet(root: OverlayRoot, durationMs: Int) {
+        deadlineAt = SystemClock.elapsedRealtime() + durationMs + MAX_OVERRUN_MS
+        scheduleClear(root, durationMs + MAX_OVERRUN_MS, "removed by deadline")
+    }
+
+    /** Clears a stalled window sooner. Only ever SHORTENS the deadline, never extends it. */
+    private fun shortenDeadline(root: OverlayRoot, maxRemainingMs: Long) {
+        val remaining = deadlineAt - SystemClock.elapsedRealtime()
+        val wait = max(0L, min(maxRemainingMs, remaining))
+        deadlineAt = SystemClock.elapsedRealtime() + wait
+        scheduleClear(root, wait, "removed after stall")
+    }
+
+    private fun scheduleClear(root: OverlayRoot, afterMs: Long, why: String) {
         dismissJob?.cancel()
         dismissJob = scope.launch {
-            delay(durationMs + MAX_OVERRUN_MS)
+            delay(afterMs)
             if (current === root) {
-                note("removed by deadline: ${root.framesDrawn} frames, ${(root.progress * 100).roundToInt()}% done")
+                note("$why: ${root.framesDrawn} frames, ${(root.progress * 100).roundToInt()}% done")
                 currentFinish?.invoke() ?: remove()
             }
         }
     }
 
     /**
-     * Frame-stall watchdog. If the window stops getting frames (or never draws), replace it ONCE with a
-     * clean window; if that one stalls too, only log it and let the deadline clear it.
+     * Frame-stall watchdog (see class comment for the rules). A poll that wakes up much later than
+     * planned means the main thread itself was blocked (frames could not be drawn either), so that
+     * round is skipped instead of being counted as a stalled window.
      */
     private fun watchStall(root: OverlayRoot, settings: FpSettings, onDone: () -> Unit, retried: Boolean) {
         stallJob?.cancel()
         stallJob = scope.launch {
             delay(STALL_FIRST_CHECK_MS)
+            var lastPoll = SystemClock.uptimeMillis()
             while (current === root) {
-                val idle = root.idleMs()
-                if (idle > STALL_MS) {
-                    if (!retried) {
-                        note("frames stalled (${root.framesDrawn} frames, $idle ms without a frame) -> new window")
-                        show(settings, onDone, retried = true)
-                    } else {
-                        note("frames stalled again ($idle ms without a frame): the deadline will clear it")
+                val t = SystemClock.uptimeMillis()
+                val lateBy = t - lastPoll - STALL_POLL_MS
+                lastPoll = t
+                if (lateBy <= POLL_LATE_MS) {
+                    val idle = root.idleMs()
+                    if (idle > STALL_MS) {
+                        onStall(root, settings, onDone, retried, idle)
+                        return@launch
                     }
-                    return@launch
                 }
                 delay(STALL_POLL_MS)
             }
         }
+    }
+
+    private fun onStall(root: OverlayRoot, settings: FpSettings, onDone: () -> Unit, retried: Boolean, idle: Long) {
+        val frames = root.framesDrawn
+        val now = SystemClock.elapsedRealtime()
+
+        // Learn which renderer works for the accessibility overlay on this device.
+        if (!isAppOverlay) {
+            if (currentHardware && !RenderPolicy.useHardware()) {
+                gpuTrialUntil = 0L
+                gpuBanUntil = now + GPU_BAN_MS
+                note("renderer: GPU window stalled too -> back to CPU for 10 min")
+            } else if (!currentHardware) {
+                gpuTrialUntil = now + GPU_TRIAL_MS
+                note("renderer: CPU window stalled -> next accessibility windows try the GPU")
+            }
+        }
+
+        // A stall in the same moment as the unlock is never answered with another window: every
+        // add/remove call during the lock-screen animation only makes it worse. Log it, clear it soon.
+        val sinceUnlock = if (lastUnlockAt != 0L) now - lastUnlockAt else Long.MAX_VALUE
+        if (sinceUnlock < NEAR_UNLOCK_MS || retried) {
+            val why = if (sinceUnlock < NEAR_UNLOCK_MS) "$sinceUnlock ms after USER_PRESENT" else "already replaced once"
+            note("frames stalled ($frames frames, $idle ms without a frame): not replacing ($why); clearing it soon")
+            shortenDeadline(root, SHORT_CLEAR_MS)
+            return
+        }
+        note("frames stalled ($frames frames, $idle ms without a frame) -> new window")
+        show(settings, onDone, retried = true)
     }
 
     /** Keeps one detached, fully built root ready (view + painter + shaders for the current style/color). */
