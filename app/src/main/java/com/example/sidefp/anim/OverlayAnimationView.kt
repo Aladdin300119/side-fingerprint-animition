@@ -41,6 +41,12 @@ class OverlayRoot(context: Context) : FrameLayout(context) {
     /** Replays the current run from the start inside the SAME window. False if the run already ended. */
     fun restart(): Boolean = anim.restart()
 
+    /** Milliseconds since the last drawn frame (or since this run started, if none was drawn yet). */
+    fun idleMs(): Long = anim.idleMs()
+
+    /** True only while frames flow normally: at least 3 drawn, and no recent gap. */
+    fun isHealthy(): Boolean = anim.isHealthy()
+
     /** Builds the painter and its shaders ahead of time (call while idle, never during an event). */
     fun prewarm(style: AnimStyle, colorArgb: Int) = anim.prewarm(style, colorArgb)
 
@@ -76,6 +82,7 @@ class OverlayAnimationView(context: Context) : View(context) {
 
     private var progress = 0f
     private var lastNanos = 0L
+    private var lastDtMs = 0f
     private var createdNanos = 0L
     private var frames = 0
     private var sumDt = 0f
@@ -85,11 +92,16 @@ class OverlayAnimationView(context: Context) : View(context) {
     private var done = false
     private var savedPriority = Process.THREAD_PRIORITY_DEFAULT
 
-    /** 30 fps cap on the display's own vsync ticks (draws every 2nd frame at 60 Hz, 3rd at 90, 4th at 120). */
-    private val pacer = object : Runnable {
+    /**
+     * The ONLY thing that schedules the next frame, in both fps modes, so it can always be cancelled
+     * (removeCallbacks) and a stale callback can never keep or revive a removed window.
+     * With the 30 fps cap it waits on the display's own vsync ticks until >= 29 ms have passed
+     * (every 2nd frame at 60 Hz, 3rd at 90, 4th at 120).
+     */
+    private val tick = object : Runnable {
         override fun run() {
             if (done) return
-            if (System.nanoTime() - lastNanos >= 29_000_000L) invalidate() else postOnAnimation(this)
+            if (capFps30 && System.nanoTime() - lastNanos < 29_000_000L) postOnAnimation(this) else invalidate()
         }
     }
 
@@ -121,7 +133,7 @@ class OverlayAnimationView(context: Context) : View(context) {
     private fun resetRun() {
         // Start slightly into the timeline: t = 0 is fully transparent in most styles, so the very
         // first frame would be blank. START_T makes the first drawn frame already visible.
-        progress = START_T; lastNanos = 0L; frames = 0; sumDt = 0f; maxDt = 0f; slowStreak = 0
+        progress = START_T; lastNanos = 0L; lastDtMs = 0f; frames = 0; sumDt = 0f; maxDt = 0f; slowStreak = 0
         adapted = false; done = false; firstDrawMs = 0f
         createdNanos = System.nanoTime()
     }
@@ -129,7 +141,7 @@ class OverlayAnimationView(context: Context) : View(context) {
     /** Replays from t = 0 in the same window; callbacks stay attached. Returns false if the run is over. */
     fun restart(): Boolean {
         if (done || painter == null) return false
-        removeCallbacks(pacer)
+        removeCallbacks(tick)
         resetRun()
         invalidate()
         return true
@@ -155,9 +167,18 @@ class OverlayAnimationView(context: Context) : View(context) {
         }
     }
 
+    /** Milliseconds since the last drawn frame (or since this run started, if none was drawn yet). */
+    fun idleMs(): Long {
+        val ref = if (frames == 0) createdNanos else lastNanos
+        return (System.nanoTime() - ref) / 1_000_000L
+    }
+
+    /** True only while frames flow normally: not finished, >= 3 frames drawn, no recent gap. */
+    fun isHealthy(): Boolean = !done && frames >= 3 && idleMs() < 120L && lastDtMs < 80f
+
     /** Stops drawing and drops the callbacks (used when the window is removed early). */
     fun cancel() {
-        removeCallbacks(pacer)
+        removeCallbacks(tick)
         done = true
         onFinished = null
         onStats = null
@@ -190,7 +211,7 @@ class OverlayAnimationView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(pacer)
+        removeCallbacks(tick)
         runCatching { Process.setThreadPriority(savedPriority) }
         super.onDetachedFromWindow()
     }
@@ -203,6 +224,7 @@ class OverlayAnimationView(context: Context) : View(context) {
         if (frames == 0) firstDrawMs = (now - createdNanos) / 1_000_000f
         if (lastNanos != 0L) {
             dtMs = (now - lastNanos) / 1_000_000f
+            lastDtMs = dtMs
             sumDt += dtMs
             if (dtMs > maxDt) maxDt = dtMs
             val expected = if (capFps30) 33.3f else 1000f / (display?.refreshRate ?: 60f)
@@ -235,10 +257,8 @@ class OverlayAnimationView(context: Context) : View(context) {
                 )
             )
             post { cb?.invoke() }
-        } else if (capFps30) {
-            postOnAnimation(pacer)
         } else {
-            postInvalidateOnAnimation()
+            postOnAnimation(tick)
         }
     }
 

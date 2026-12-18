@@ -40,12 +40,17 @@ import kotlin.math.roundToInt
  * Must be used from the main thread.
  *
  * Event rules:
- *  - USER_PRESENT (unlock) ALWAYS plays the effect from the start: a running overlay that is really
- *    being drawn is replayed IN PLACE (no window calls at all); otherwise a fresh window is added.
- *    Every restart is logged with its reason.
+ *  - USER_PRESENT (unlock) ALWAYS plays the effect from the start. A running overlay is replayed in
+ *    place ONLY while it is healthy (>= 3 frames drawn and no recent gap); otherwise (never drawn,
+ *    too young, lagging) a clean new window is added and the old one removed. Each restart is logged
+ *    with its reason.
  *  - SCREEN_ON with the lock screen showing is skipped for plain app overlays: they sit BELOW the
  *    lock screen, so such a window would be hidden anyway (and Samsung would post its "displaying
  *    over other apps" notice for nothing). The accessibility overlay is not affected.
+ *
+ * Safety: every window has a hard deadline (natural duration + MAX_OVERRUN_MS) and a frame-stall
+ * watchdog that replaces a stuck window once. Removing a window cancels its deadline, its watchdog
+ * and its frame callbacks, so nothing can leave a frozen frame on screen.
  *
  * Speed: one spare OverlayRoot (view + painter + shaders already built) is kept ready while idle,
  * so showing an effect is just "configure + addView". The window that gets replaced is removed
@@ -72,9 +77,21 @@ class OverlayEngine(
     /** Detached, pre-built root ready to be shown. */
     private var spare: OverlayRoot? = null
     private var currentDurationMs = 0
+    /** Ends the current run properly: removes the window AND reports completion to the caller. */
+    private var currentFinish: (() -> Unit)? = null
     private var dismissJob: Job? = null
+    private var stallJob: Job? = null
     private var collectJob: Job? = null
     private var registered = false
+
+    private companion object {
+        /** Extra time allowed after the natural duration before the window is force-removed. */
+        const val MAX_OVERRUN_MS = 600L
+        const val STALL_FIRST_CHECK_MS = 450L
+        const val STALL_POLL_MS = 120L
+        /** No frame for this long while running = stalled. */
+        const val STALL_MS = 400L
+    }
 
     private val screenFilter = IntentFilter().apply {
         addAction(Intent.ACTION_SCREEN_ON)
@@ -158,6 +175,7 @@ class OverlayEngine(
                 return@launch
             }
 
+            val done: () -> Unit = { onDone(s) }
             var reason: String? = null
             val running = current
             if (!force && running != null) {
@@ -165,24 +183,29 @@ class OverlayEngine(
                     note("animation already running, kept it")
                     return@launch
                 }
-                // Unlock: always replay from the start. If the window is alive and has drawn at least
-                // one frame, replay it IN PLACE: no window-manager calls while the lock screen is
-                // animating away (those used to block the main thread for ~1 s).
                 val frames = running.framesDrawn
-                if (frames >= 1 && running.restart()) {
+                val idle = running.idleMs()
+                if (running.isHealthy() && running.restart()) {
+                    // Healthy window: replay it in place (no window-manager calls at all).
                     armSafetyNet(running, currentDurationMs)
+                    watchStall(running, s, done, retried = false)
                     note("restart: USER_PRESENT replayed the running overlay ($frames frames drawn)")
                     return@launch
                 }
-                reason = "restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window"
-                // falls through: show() adds a fresh window, then removes the old one
+                // Not healthy (never drawn, too young, or frames lagging): a clean new window, never a
+                // replay inside a window that may be stuck.
+                reason = when {
+                    frames <= 1 -> "restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window"
+                    frames < 3 -> "restart: USER_PRESENT, old overlay too young ($frames frames) -> new window"
+                    else -> "restart: USER_PRESENT, old overlay lagging ($frames frames, $idle ms since last frame) -> new window"
+                }
             }
-            show(s) { onDone(s) }
+            show(s, done)
             reason?.let { note(it) } // logged after the window is up, never before
         }
     }
 
-    private fun show(requested: FpSettings, onDone: () -> Unit) {
+    private fun show(requested: FpSettings, onDone: () -> Unit, retried: Boolean = false) {
         if (needsOverlayPermission && !Settings.canDrawOverlays(ctx)) {
             note("skipped: overlay permission missing"); onDone(); return
         }
@@ -248,22 +271,49 @@ class OverlayEngine(
         }
         current = root
         currentDurationMs = durationMs
+        currentFinish = finish
         old?.let { detach(it) } // the replaced window goes away AFTER the new one is up
         note("overlay shown (${s.style.label}, ${if (hardware) "gpu" else "cpu"})") // after addView: never delays drawing
         armSafetyNet(root, durationMs)
-        // Tells us for certain whether the window is being drawn at all.
-        scope.launch {
-            delay(900)
-            if (current === root && root.framesDrawn == 0) note("window not drawing 0.9 s after it was added (hidden?)")
-        }
+        watchStall(root, requested, onDone, retried)
     }
 
-    /** (Re)arms the removal timer. A slow device may stretch a run, so it is generous. */
+    /**
+     * Hard deadline: the window is removed at most [MAX_OVERRUN_MS] after its natural duration, even
+     * if the end event never comes (frames stalled, window hidden...). Re-armed on every replay.
+     */
     private fun armSafetyNet(root: OverlayRoot, durationMs: Int) {
         dismissJob?.cancel()
         dismissJob = scope.launch {
-            delay(durationMs * 3L + 6000L)
-            if (current === root) remove()
+            delay(durationMs + MAX_OVERRUN_MS)
+            if (current === root) {
+                note("removed by deadline: ${root.framesDrawn} frames, ${(root.progress * 100).roundToInt()}% done")
+                currentFinish?.invoke() ?: remove()
+            }
+        }
+    }
+
+    /**
+     * Frame-stall watchdog. If the window stops getting frames (or never draws), replace it ONCE with a
+     * clean window; if that one stalls too, only log it and let the deadline clear it.
+     */
+    private fun watchStall(root: OverlayRoot, settings: FpSettings, onDone: () -> Unit, retried: Boolean) {
+        stallJob?.cancel()
+        stallJob = scope.launch {
+            delay(STALL_FIRST_CHECK_MS)
+            while (current === root) {
+                val idle = root.idleMs()
+                if (idle > STALL_MS) {
+                    if (!retried) {
+                        note("frames stalled (${root.framesDrawn} frames, $idle ms without a frame) -> new window")
+                        show(settings, onDone, retried = true)
+                    } else {
+                        note("frames stalled again ($idle ms without a frame): the deadline will clear it")
+                    }
+                    return@launch
+                }
+                delay(STALL_POLL_MS)
+            }
         }
     }
 
@@ -298,18 +348,22 @@ class OverlayEngine(
         else -> s
     }
 
-    /** Removes the window and keeps the (now detached) root as the next spare. */
+    /** Removes the window (cancelling its frame callbacks) and keeps the detached root as the next spare. */
     private fun detach(root: OverlayRoot) {
-        root.cancel()
+        root.cancel() // removes its frame callbacks and drops its end/stats callbacks
         val removed = runCatching { wm.removeViewImmediate(root) }.isSuccess
         if (removed && spare == null) spare = root
     }
 
+    /** Removes the current window and cancels its deadline, watchdog and callbacks. */
     fun remove() {
         dismissJob?.cancel()
         dismissJob = null
+        stallJob?.cancel()
+        stallJob = null
         current?.let { detach(it) }
         current = null
+        currentFinish = null
     }
 
     @Suppress("DEPRECATION")
