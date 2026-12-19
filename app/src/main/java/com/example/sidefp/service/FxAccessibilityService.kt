@@ -58,6 +58,11 @@ class FxAccessibilityService : AccessibilityService() {
         engine?.preview(delayMs) {}
     }
 
+    /** Applies persisted settings immediately without waiting for a service reconnect. */
+    fun reloadConfig() {
+        engine?.reloadConfig()
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     override fun onInterrupt() = Unit
 
