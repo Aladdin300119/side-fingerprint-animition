@@ -104,9 +104,9 @@ class OverlayEngine(
     private var lastUnlockAt = 0L
     /** uptimeMillis of the last ACTION_SCREEN_ON (0 = none yet). */
     private var lastScreenOnMs = 0L
-    private var gpuTrialUntil = 0L
-    private var gpuBanUntil = 0L
     private var soundPlayedForSession = false
+    private var soundPendingForSession = false
+    private var soundSessionId = 0L
     private var soundEligibleAtElapsed = 0L
     private var lastSoundAtElapsed = 0L
 
@@ -127,8 +127,6 @@ class OverlayEngine(
         const val UNLOCK_RACE_DELAY_MS = 150L
         /** A stalled unlock window is cleared after at most this long. */
         const val SHORT_CLEAR_MS = 700L
-        const val GPU_TRIAL_MS = 10 * 60_000L
-        const val GPU_BAN_MS = 10 * 60_000L
         const val SOUND_COOLDOWN_MS = 750L
     }
 
@@ -166,11 +164,9 @@ class OverlayEngine(
         // These are protected system broadcasts, so EXPORTED cannot be spoofed by other apps.
         ContextCompat.registerReceiver(ctx, receiver, screenFilter, ContextCompat.RECEIVER_EXPORTED)
         registered = true
+        RenderPolicy.load(appCtx)
         collectJob = scope.launch {
-            repo.settings.collect {
-                cached = it
-                prepareSpare(it)
-            }
+            repo.settings.collect { applySettings(it) }
         }
         Diagnostics.init(appCtx)
         Diagnostics.post("[$tag] engine started, pid ${Process.myPid()}")
@@ -178,6 +174,42 @@ class OverlayEngine(
             refreshPowerState()
             PainterWarmUp.run() // CPU-only warm-up of the painter code
         }
+    }
+
+    private fun applySettings(settings: FpSettings) {
+        val previous = cached
+        cached = settings
+        if (settings.soundEnabled && soundManager == null) {
+            soundManager = SoundManager(appCtx) // preload while idle, not on the first-frame callback
+        } else if (!settings.soundEnabled) {
+            soundManager?.cancelPending()
+        }
+        prepareSpare(settings)
+
+        val reloadAffectsOverlay = previous != null && (
+            previous.soundEnabled != settings.soundEnabled ||
+            previous.trigger != settings.trigger ||
+            previous.lightEffects != settings.lightEffects ||
+            previous.capFps30 != settings.capFps30 ||
+            previous.smartPower != settings.smartPower ||
+            previous.style != settings.style ||
+            previous.speed != settings.speed
+        )
+        if (reloadAffectsOverlay) {
+            soundSessionId++
+            soundPendingForSession = false
+            soundPlayedForSession = false
+            if (current != null) {
+                note("settings changed: re-arming active overlay with latest config")
+                remove()
+                trigger(TriggerMode.BOTH, true, 0L) {}
+            }
+        }
+    }
+
+    /** Explicit refresh from the foreground service; DataStore collection remains the source of truth. */
+    fun reloadSettings() {
+        scope.launch { applySettings(repo.settings.first()) }
     }
 
     fun stop() {
@@ -236,7 +268,9 @@ class OverlayEngine(
 
             // A sound session begins only for an accepted preview/unlock run. Playback is
             // still deferred until the view reports its first actually drawn frame.
+            soundSessionId++
             soundPlayedForSession = false
+            soundPendingForSession = false
             soundEligibleAtElapsed = SystemClock.elapsedRealtime()
 
             if (!force && running != null) {
@@ -280,11 +314,8 @@ class OverlayEngine(
         val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
         val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
 
-        // RenderPolicy: GPU only while our UI is on screen, CPU in the background. Accessibility
-        // windows may additionally run a GPU trial after a CPU window stalled (see class comment).
-        val now = SystemClock.elapsedRealtime()
-        val gpuTrial = !isAppOverlay && now < gpuTrialUntil && now >= gpuBanUntil
-        val hardware = RenderPolicy.useHardware(forAccessibility = !isAppOverlay) || gpuTrial
+        // Accessibility windows use the persisted GPU preference immediately after the first CPU stall.
+        val hardware = RenderPolicy.useHardware(forAccessibility = !isAppOverlay)
         // Window flags: never focusable or touchable (a pure visual layer), laid out against the real
         // screen (not the system bars). The type decides the z-order: app overlays are above apps and
         // the launcher but BELOW the lock screen; accessibility overlays are not.
@@ -323,9 +354,9 @@ class OverlayEngine(
         root.onFirstFrameDrawn = if (allowSound) ({ playFirstFrameSound(requested) }) else null
         root.onStats = { stats ->
             note("done: $stats")
-            // A GPU window that completed normally: keep preferring the GPU for the accessibility engine.
-            if (hardware && !isAppOverlay && !RenderPolicy.useHardware()) {
-                gpuTrialUntil = SystemClock.elapsedRealtime() + GPU_TRIAL_MS
+            // Successful GPU frames retain the persisted accessibility GPU preference.
+            if (hardware && !isAppOverlay) {
+                RenderPolicy.setPreferGpuForA11y(appCtx, true)
             }
         }
 
@@ -407,19 +438,20 @@ class OverlayEngine(
         val frames = root.framesDrawn
         val now = SystemClock.elapsedRealtime()
 
-        // Learn which renderer works for the accessibility overlay on this device.
-        if (!isAppOverlay) {
-            if (currentHardware && !RenderPolicy.uiVisible) {
-                RenderPolicy.preferGpuForA11y = false
-                gpuTrialUntil = 0L
-                gpuBanUntil = now + GPU_BAN_MS
-                note("renderer: GPU window stalled too -> back to CPU for 10 min")
-            } else if (!currentHardware && !RenderPolicy.uiVisible && now >= gpuBanUntil) {
-                RenderPolicy.preferGpuForA11y = true
-                gpuTrialUntil = now + GPU_TRIAL_MS
-                note("renderer: CPU window stalled -> GPU preferred immediately for accessibility windows")
-            }
+        // A first accessibility CPU stall permanently promotes subsequent a11y windows to GPU.
+        // Do not clear this preference on a later GPU stall: the A16 4G repeatedly stalls on CPU.
+        if (!isAppOverlay && !currentHardware && !RenderPolicy.uiVisible) {
+            RenderPolicy.setPreferGpuForA11y(appCtx, true)
+            note("renderer: accessibility CPU stalled -> GPU preference persisted for subsequent a11y windows")
+        } else if (!isAppOverlay && currentHardware) {
+            note("renderer: accessibility GPU window stalled; persisted GPU preference retained")
         }
+
+        // Any queued sound belongs to the stalled frame session and must not play during/after
+        // stall handling or its removal deadline.
+        soundSessionId++
+        soundPendingForSession = false
+        soundManager?.cancelPending()
 
         // A stall in the same moment as the unlock is never answered with another window: every
         // add/remove call during the lock-screen animation only makes it worse. Log it, clear it soon.
@@ -436,12 +468,40 @@ class OverlayEngine(
 
     /** Called only after OverlayAnimationView has drawn its first actual frame. */
     private fun playFirstFrameSound(settings: FpSettings) {
-        if (!settings.soundEnabled || soundPlayedForSession) return
+        note("first frame drawn: soundEnabled=" + settings.soundEnabled)
+        if (!settings.soundEnabled || soundPlayedForSession || soundPendingForSession) return
         val now = SystemClock.elapsedRealtime()
-        if (now < soundEligibleAtElapsed || now - lastSoundAtElapsed < SOUND_COOLDOWN_MS) return
-        soundPlayedForSession = true
-        val manager = soundManager ?: SoundManager(appCtx).also { soundManager = it }
-        if (manager.play(settings.style)) lastSoundAtElapsed = now
+        if (now < soundEligibleAtElapsed) {
+            note("sound skipped: preview delay has not elapsed")
+            return
+        }
+        if (now - lastSoundAtElapsed < SOUND_COOLDOWN_MS) {
+            note("sound skipped: cooldown active")
+            return
+        }
+        val manager = soundManager ?: run {
+            note("sound unavailable: manager was not preloaded")
+            return
+        }
+        val session = soundSessionId
+        soundPendingForSession = true
+        manager.playWhenReady(
+            settings.style,
+            isValid = {
+                session == soundSessionId && soundPendingForSession &&
+                    !soundPlayedForSession && settings.soundEnabled
+            },
+            onResult = { started ->
+                if (session == soundSessionId) {
+                    soundPendingForSession = false
+                    if (started) {
+                        soundPlayedForSession = true
+                        lastSoundAtElapsed = SystemClock.elapsedRealtime()
+                    }
+                    note("first-frame sound result: started=" + started + " session=" + session)
+                }
+            }
+        )
     }
 
     /** Keeps one detached, fully built root ready (view + painter + shaders for the current style/color). */
@@ -484,6 +544,9 @@ class OverlayEngine(
 
     /** Removes the current window and cancels its deadline, watchdog and callbacks. */
     fun remove() {
+        soundSessionId++
+        soundPendingForSession = false
+        soundManager?.cancelPending()
         dismissJob?.cancel()
         dismissJob = null
         stallJob?.cancel()
