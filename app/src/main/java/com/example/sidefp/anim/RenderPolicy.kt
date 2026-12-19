@@ -2,13 +2,10 @@ package com.example.sidefp.anim
 
 /**
  * Chooses WHERE an overlay run is rasterized:
- *  - GPU (hardware window) only while the app's own UI is on screen. The GPU context is certainly
- *    alive then, and a run measured "gpu, first draw 78 ms".
- *  - CPU (software window) for everything that happens in the background: wake / unlock with the app
- *    closed. A background process loses its GPU context when Android trims it; rebuilding it on the
- *    first frame cost SECONDS on a real device, while a small translucent window rasterizes on the
- *    CPU immediately. (An off-screen GPU warm-up was tried and removed: it could not keep the
- *    context alive and its native calls made the service unreliable.)
+ *  - GPU (hardware window) while the app UI is visible.
+ *  - Accessibility overlays start on CPU in the background, then immediately prefer GPU after the
+ *    first CPU stall; a GPU stall clears that preference and starts the existing cooldown.
+ *  This avoids repeated CPU retries on devices where the accessibility GPU path proves faster.
  */
 object RenderPolicy {
     /** Set by MainActivity. */
