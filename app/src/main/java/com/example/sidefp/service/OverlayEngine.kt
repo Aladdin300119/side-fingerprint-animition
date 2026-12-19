@@ -364,10 +364,6 @@ class OverlayEngine(
         root.onFirstFrameDrawn = if (allowSound) ({ playFirstFrameSound(requested) }) else null
         root.onStats = { stats ->
             note("done: $stats")
-            // Successful GPU frames retain the persisted accessibility GPU preference.
-            if (hardware && !isAppOverlay) {
-                RenderPolicy.setPreferGpuForA11y(appCtx, true)
-            }
         }
 
         val old = current
