@@ -83,7 +83,6 @@ class OverlayEngine(
     private val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     private val repo = SettingsRepository(ctx)
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var soundManager: SoundManager? = null
 
     @Volatile private var cached: FpSettings? = null
     private var current: OverlayRoot? = null
@@ -99,16 +98,12 @@ class OverlayEngine(
     private var stallJob: Job? = null
     private var collectJob: Job? = null
     private var registered = false
+    private var pendingTrigger: Job? = null
 
     /** elapsedRealtime of the last USER_PRESENT this engine handled (0 = none yet). */
     private var lastUnlockAt = 0L
     /** uptimeMillis of the last ACTION_SCREEN_ON (0 = none yet). */
     private var lastScreenOnMs = 0L
-    private var soundPlayedForSession = false
-    private var soundPendingForSession = false
-    private var soundSessionId = 0L
-    private var soundEligibleAtElapsed = 0L
-    private var lastSoundAtElapsed = 0L
 
     private companion object {
         /** Extra time allowed after the natural duration before the window is force-removed. */
@@ -127,7 +122,6 @@ class OverlayEngine(
         const val UNLOCK_RACE_DELAY_MS = 150L
         /** A stalled unlock window is cleared after at most this long. */
         const val SHORT_CLEAR_MS = 700L
-        const val SOUND_COOLDOWN_MS = 750L
     }
 
     private val screenFilter = IntentFilter().apply {
@@ -179,37 +173,33 @@ class OverlayEngine(
     private fun applySettings(settings: FpSettings) {
         val previous = cached
         cached = settings
-        if (settings.soundEnabled && soundManager == null) {
-            soundManager = SoundManager(appCtx) // preload while idle, not on the first-frame callback
-        } else if (!settings.soundEnabled) {
-            soundManager?.cancelPending()
-        }
         prepareSpare(settings)
 
         val reloadAffectsOverlay = previous != null && (
-            previous.soundEnabled != settings.soundEnabled ||
             previous.trigger != settings.trigger ||
             previous.lightEffects != settings.lightEffects ||
             previous.capFps30 != settings.capFps30 ||
             previous.smartPower != settings.smartPower ||
             previous.style != settings.style ||
-            previous.speed != settings.speed
+            previous.speed != settings.speed ||
+            previous.side != settings.side ||
+            previous.yFraction != settings.yFraction ||
+            previous.colorArgb != settings.colorArgb ||
+            previous.scale != settings.scale ||
+            previous.opacity != settings.opacity ||
+            previous.aimDeg != settings.aimDeg ||
+            previous.spread != settings.spread ||
+            previous.enabled != settings.enabled
         )
-        if (reloadAffectsOverlay) {
-            soundSessionId++
-            soundPendingForSession = false
-            soundPlayedForSession = false
-            if (current != null) {
-                val canRearm = !suppressed()
-                note("settings changed: re-arming active overlay with latest config")
-                remove()
-                if (canRearm) trigger(TriggerMode.BOTH, true, 0L) {}
-            }
+        if (reloadAffectsOverlay && current != null) {
+            note("settings changed: removing stale overlay and applying latest config")
+            remove()
+            if (settings.enabled && !suppressed()) trigger(TriggerMode.BOTH, true, 0L) {}
         }
     }
 
     /** Explicit refresh from the foreground service; DataStore collection remains the source of truth. */
-    fun reloadSettings() {
+    fun reloadConfig() {
         scope.launch { applySettings(repo.settings.first()) }
     }
 
@@ -222,8 +212,8 @@ class OverlayEngine(
         collectJob = null
         remove()
         spare = null
-        soundManager?.release()
-        soundManager = null
+        pendingTrigger?.cancel()
+        pendingTrigger = null
     }
 
     /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
@@ -236,13 +226,8 @@ class OverlayEngine(
 
     private fun trigger(source: TriggerMode, force: Boolean, delayMs: Long, onDone: (FpSettings) -> Unit) {
         if (!force && suppressed()) return // the other engine (accessibility) handles it
-        scope.launch {
-            // Start SoundPool preloading before preview delay so the first drawn frame does not
-            // race a cold asynchronous sample load.
-            val beforeDelay = cached ?: repo.settings.first()
-            if (beforeDelay.soundEnabled && soundManager == null) {
-                soundManager = SoundManager(appCtx)
-            }
+        pendingTrigger?.cancel()
+        pendingTrigger = scope.launch {
             if (delayMs > 0L) delay(delayMs)
             if (!force && source == TriggerMode.UNLOCK) lastUnlockAt = SystemClock.elapsedRealtime()
 
@@ -251,9 +236,6 @@ class OverlayEngine(
                 return@launch
             }
             val s = cached ?: repo.settings.first()
-            if (s.soundEnabled && soundManager == null) {
-                soundManager = SoundManager(appCtx) // cover a preview arriving before the settings collector emits
-            }
             val allowed = force || (s.enabled && (s.trigger == TriggerMode.BOTH || s.trigger == source))
             if (!allowed) {
                 note(if (!s.enabled) "ignored: effects are switched off" else "ignored: trigger mode is ${s.trigger.name}")
@@ -276,24 +258,15 @@ class OverlayEngine(
                 return@launch
             }
 
-            // A sound session begins only for an accepted preview/unlock run. Playback is
-            // still deferred until the view reports its first actually drawn frame.
-            soundSessionId++
-            soundPlayedForSession = false
-            soundPendingForSession = false
-            soundEligibleAtElapsed = SystemClock.elapsedRealtime()
-
             if (!force && running != null) {
                 val frames = running.framesDrawn
                 val idle = running.idleMs()
-                running.onFirstFrameDrawn = { playFirstFrameSound(s) }
                 if (running.isHealthy() && running.restart()) {
                     armSafetyNet(running, currentDurationMs)
                     watchStall(running, s, done, retried = false)
                     note("restart: USER_PRESENT replayed the running overlay ($frames frames drawn)")
                     return@launch
                 }
-                running.onFirstFrameDrawn = null
                 reason = when {
                     frames <= 1 -> "restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window"
                     frames < 3 -> "restart: USER_PRESENT, old overlay too young ($frames frames) -> new window"
@@ -307,8 +280,7 @@ class OverlayEngine(
     private fun show(
         requested: FpSettings,
         onDone: () -> Unit,
-        retried: Boolean = false,
-        allowSound: Boolean = true
+        retried: Boolean = false
     ) {
         if (needsOverlayPermission && !Settings.canDrawOverlays(ctx)) {
             note("skipped: overlay permission missing"); onDone(); return
@@ -361,7 +333,6 @@ class OverlayEngine(
             s.style, s.colorArgb, radius, s.opacity, s.lightEffects, s.capFps30,
             s.aimDeg, s.spread, s.side, durationMs, hardware, finish
         )
-        root.onFirstFrameDrawn = if (allowSound) ({ playFirstFrameSound(requested) }) else null
         root.onStats = { stats ->
             note("done: $stats")
         }
@@ -453,12 +424,6 @@ class OverlayEngine(
             note("renderer: accessibility GPU window stalled; persisted GPU preference retained")
         }
 
-        // Any queued sound belongs to the stalled frame session and must not play during/after
-        // stall handling or its removal deadline.
-        soundSessionId++
-        soundPendingForSession = false
-        soundManager?.cancelPending()
-
         // A stall in the same moment as the unlock is never answered with another window: every
         // add/remove call during the lock-screen animation only makes it worse. Log it, clear it soon.
         val sinceUnlock = if (lastUnlockAt != 0L) now - lastUnlockAt else Long.MAX_VALUE
@@ -469,45 +434,7 @@ class OverlayEngine(
             return
         }
         note("frames stalled ($frames frames, $idle ms without a frame) -> new window")
-        show(settings, onDone, retried = true, allowSound = false)
-    }
-
-    /** Called only after OverlayAnimationView has drawn its first actual frame. */
-    private fun playFirstFrameSound(settings: FpSettings) {
-        note("first frame drawn: soundEnabled=" + settings.soundEnabled)
-        if (!settings.soundEnabled || soundPlayedForSession || soundPendingForSession) return
-        val now = SystemClock.elapsedRealtime()
-        if (now < soundEligibleAtElapsed) {
-            note("sound skipped: preview delay has not elapsed")
-            return
-        }
-        if (now - lastSoundAtElapsed < SOUND_COOLDOWN_MS) {
-            note("sound skipped: cooldown active")
-            return
-        }
-        val manager = soundManager ?: run {
-            note("sound unavailable: manager was not preloaded")
-            return
-        }
-        val session = soundSessionId
-        soundPendingForSession = true
-        manager.playWhenReady(
-            settings.style,
-            isValid = {
-                session == soundSessionId && soundPendingForSession &&
-                    !soundPlayedForSession && settings.soundEnabled
-            },
-            onResult = { started ->
-                if (session == soundSessionId) {
-                    soundPendingForSession = false
-                    if (started) {
-                        soundPlayedForSession = true
-                        lastSoundAtElapsed = SystemClock.elapsedRealtime()
-                    }
-                    note("first-frame sound result: started=" + started + " session=" + session)
-                }
-            }
-        )
+        show(settings, onDone, retried = true)
     }
 
     /** Keeps one detached, fully built root ready (view + painter + shaders for the current style/color). */
@@ -550,9 +477,6 @@ class OverlayEngine(
 
     /** Removes the current window and cancels its deadline, watchdog and callbacks. */
     fun remove() {
-        soundSessionId++
-        soundPendingForSession = false
-        soundManager?.cancelPending()
         dismissJob?.cancel()
         dismissJob = null
         stallJob?.cancel()
