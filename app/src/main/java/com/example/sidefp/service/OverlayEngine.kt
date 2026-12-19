@@ -263,7 +263,7 @@ class OverlayEngine(
                 return@launch
             }
 
-            val done/: () -> Unit = { onDone(s) }
+            val done: () -> Unit = { onDone(s) }
             var reason: String? = null
             val running = current
             if (!force && running != null && source != TriggerMode.UNLOCK) {
