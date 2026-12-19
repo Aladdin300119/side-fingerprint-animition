@@ -87,7 +87,7 @@ class FingerprintOverlayService : Service() {
             ACTION_PREVIEW -> engine.preview(intent.getLongExtra(EXTRA_DELAY_MS, 0L)) { s ->
                 if (!s.enabled) stopSelf()
             }
-            ACTION_RELOAD -> engine.reloadSettings()
+            ACTION_RELOAD -> engine.reloadConfig()
         }
         return START_STICKY
     }
