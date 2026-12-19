@@ -14,5 +14,9 @@ object RenderPolicy {
     /** Set by MainActivity. */
     @Volatile var uiVisible = false
 
-    fun useHardware(): Boolean = uiVisible
+    /** Set after the first accessibility CPU stall; cleared only when a GPU window stalls. */
+    @Volatile var preferGpuForA11y = false
+
+    fun useHardware(forAccessibility: Boolean = false): Boolean =
+        uiVisible || (forAccessibility && preferGpuForA11y)
 }
