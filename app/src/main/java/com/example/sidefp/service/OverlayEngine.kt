@@ -477,6 +477,8 @@ class OverlayEngine(
 
     /** Removes the current window and cancels its deadline, watchdog and callbacks. */
     fun remove() {
+        pendingTrigger?.cancel()
+        pendingTrigger = null
         dismissJob?.cancel()
         dismissJob = null
         stallJob?.cancel()
