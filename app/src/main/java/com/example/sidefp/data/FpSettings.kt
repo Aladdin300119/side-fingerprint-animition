@@ -45,6 +45,8 @@ data class FpSettings(
     val smartPower: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
+    /** Play the selected short UI sound after the first animation frame is drawn. */
+    val soundEnabled: Boolean = false,
     /** Master switch: when off, wake/unlock never plays an effect (test buttons still work). */
     val enabled: Boolean = true,
     /** The foreground service should run (alternative to the accessibility service). */
