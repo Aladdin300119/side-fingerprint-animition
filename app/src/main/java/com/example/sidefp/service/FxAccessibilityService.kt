@@ -39,7 +39,7 @@ class FxAccessibilityService : AccessibilityService() {
         // Keeps the process warm and the status notification visible (also after a reboot).
         scope.launch {
             if (SettingsRepository(this@FxAccessibilityService).settings.first().enabled) {
-                FingerprintOverlayService.start(this@FxAccessibilityService)
+                FingerprintOverlayService.reload(this@FxAccessibilityService)
             }
         }
         if (awaitingReturn) {
