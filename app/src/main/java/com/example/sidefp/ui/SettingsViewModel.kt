@@ -50,6 +50,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
             repo.save(next)
             if (next.enabled && (next.serviceEnabled || FxAccessibilityService.running)) {
                 FingerprintOverlayService.reload(getApplication<Application>())
+                FxAccessibilityService.instance?.reloadConfig()
             }
         }
     }
