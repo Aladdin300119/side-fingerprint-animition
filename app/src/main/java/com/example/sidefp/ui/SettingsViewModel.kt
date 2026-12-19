@@ -48,7 +48,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         saveJob = saveScope.launch {
             delay(200)
             repo.save(next)
-            if (next.serviceEnabled || FxAccessibilityService.running) {
+            if (next.enabled && (next.serviceEnabled || FxAccessibilityService.running)) {
                 FingerprintOverlayService.reload(getApplication<Application>())
             }
         }
