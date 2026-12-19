@@ -174,6 +174,11 @@ class OverlayEngine(
         val previous = cached
         cached = settings
         prepareSpare(settings)
+        if (suppressed()) {
+            if (current != null) note("accessibility service active: removing foreground overlay")
+            remove()
+            return
+        }
 
         val reloadAffectsOverlay = previous != null && (
             previous.trigger != settings.trigger ||
@@ -229,6 +234,10 @@ class OverlayEngine(
         pendingTrigger?.cancel()
         pendingTrigger = scope.launch {
             if (delayMs > 0L) delay(delayMs)
+            if (!force && suppressed()) {
+                note("trigger cancelled: accessibility service became active")
+                return@launch
+            }
             if (!force && source == TriggerMode.UNLOCK) lastUnlockAt = SystemClock.elapsedRealtime()
 
             if (!force && source == TriggerMode.SCREEN_ON && isAppOverlay && keyguard.isKeyguardLocked) {
@@ -249,12 +258,16 @@ class OverlayEngine(
             ) {
                 delay(UNLOCK_RACE_DELAY_MS)
             }
+            if (!force && suppressed()) {
+                note("trigger cancelled before window attach: accessibility service became active")
+                return@launch
+            }
 
-            val done: () -> Unit = { onDone(s) }
+            val done/: () -> Unit = { onDone(s) }
             var reason: String? = null
             val running = current
             if (!force && running != null && source != TriggerMode.UNLOCK) {
-                note("animation already running, kept it")
+                note("overlay already running; duplicate non-unlock trigger ignored")
                 return@launch
             }
 
