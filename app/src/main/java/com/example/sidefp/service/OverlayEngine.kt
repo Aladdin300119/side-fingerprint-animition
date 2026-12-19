@@ -83,7 +83,7 @@ class OverlayEngine(
     private val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     private val repo = SettingsRepository(ctx)
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val soundManager = SoundManager(appCtx)
+    private var soundManager: SoundManager? = null
 
     @Volatile private var cached: FpSettings? = null
     private var current: OverlayRoot? = null
@@ -189,7 +189,8 @@ class OverlayEngine(
         collectJob = null
         remove()
         spare = null
-        soundManager.release()
+        soundManager?.release()
+        soundManager = null
     }
 
     /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
@@ -439,7 +440,8 @@ class OverlayEngine(
         val now = SystemClock.elapsedRealtime()
         if (now < soundEligibleAtElapsed || now - lastSoundAtElapsed < SOUND_COOLDOWN_MS) return
         soundPlayedForSession = true
-        if (soundManager.play(settings.style)) lastSoundAtElapsed = now
+        val manager = soundManager ?: SoundManager(appCtx).also { soundManager = it }
+        if (manager.play(settings.style)) lastSoundAtElapsed = now
     }
 
     /** Keeps one detached, fully built root ready (view + painter + shaders for the current style/color). */
