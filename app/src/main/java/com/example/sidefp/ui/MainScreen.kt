@@ -286,18 +286,18 @@ private fun SettingsTab(vm: SettingsViewModel, cur: FpSettings, change: Change) 
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.sound_title), fontWeight = FontWeight.SemiBold)
                 Text(stringResource(R.string.sound_desc), style = MaterialTheme.typography.bodySmall)
             }
-            GlassButton(stringResource(R.string.sound_settings), compact = true) {
-                openSoundSettings(ctx)
-            }
             GlassSwitch(cur.soundEnabled) { enabled ->
                 change { it.copy(soundEnabled = enabled) }
             }
+        }
+        GlassButton(stringResource(R.string.sound_settings), Modifier.fillMaxWidth(), compact = true) {
+            openSoundSettings(ctx)
         }
         Text(stringResource(R.string.sound_system_note), style = MaterialTheme.typography.bodySmall)
     }
