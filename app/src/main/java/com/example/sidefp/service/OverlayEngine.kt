@@ -244,6 +244,9 @@ class OverlayEngine(
                 return@launch
             }
             val s = cached ?: repo.settings.first()
+            if (s.soundEnabled && soundManager == null) {
+                soundManager = SoundManager(appCtx) // cover a preview arriving before the settings collector emits
+            }
             val allowed = force || (s.enabled && (s.trigger == TriggerMode.BOTH || s.trigger == source))
             if (!allowed) {
                 note(if (!s.enabled) "ignored: effects are switched off" else "ignored: trigger mode is ${s.trigger.name}")
