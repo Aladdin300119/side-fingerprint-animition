@@ -56,11 +56,6 @@
     <string name="fps_desc">Saves the most battery, looks less smooth</string>
     <string name="smart_title">Smart power</string>
     <string name="smart_desc">Auto-lighten effects when Battery Saver is on or the battery is low</string>
-    <string name="sound_title">Animation sound</string>
-    <string name="sound_desc">Play a short sound when the first animation frame appears</string>
-    <string name="sound_settings">System sound settings</string>
-    <string name="sound_system_note">This opens Android sound settings. Android does not let apps mute lock-screen or system sounds programmatically.</string>
-    <string name="sound_settings_unavailable">System sound settings are unavailable on this device</string>
     <string name="appearance_title">Appearance</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
