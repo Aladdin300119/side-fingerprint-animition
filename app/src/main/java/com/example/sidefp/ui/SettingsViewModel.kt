@@ -7,6 +7,8 @@ import com.example.sidefp.data.BackupCodec
 import com.example.sidefp.data.FpSettings
 import com.example.sidefp.data.Preset
 import com.example.sidefp.data.SettingsRepository
+import com.example.sidefp.service.FingerprintOverlayService
+import com.example.sidefp.service.FxAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,6 +48,10 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         saveJob = saveScope.launch {
             delay(200)
             repo.save(next)
+            if (next.enabled && (next.serviceEnabled || FxAccessibilityService.running)) {
+                FingerprintOverlayService.reload(getApplication<Application>())
+                FxAccessibilityService.instance?.reloadConfig()
+            }
         }
     }
 

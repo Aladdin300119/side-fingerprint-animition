@@ -98,13 +98,12 @@ class OverlayEngine(
     private var stallJob: Job? = null
     private var collectJob: Job? = null
     private var registered = false
+    private var pendingTrigger: Job? = null
 
     /** elapsedRealtime of the last USER_PRESENT this engine handled (0 = none yet). */
     private var lastUnlockAt = 0L
     /** uptimeMillis of the last ACTION_SCREEN_ON (0 = none yet). */
     private var lastScreenOnMs = 0L
-    private var gpuTrialUntil = 0L
-    private var gpuBanUntil = 0L
 
     private companion object {
         /** Extra time allowed after the natural duration before the window is force-removed. */
@@ -123,8 +122,6 @@ class OverlayEngine(
         const val UNLOCK_RACE_DELAY_MS = 150L
         /** A stalled unlock window is cleared after at most this long. */
         const val SHORT_CLEAR_MS = 700L
-        const val GPU_TRIAL_MS = 10 * 60_000L
-        const val GPU_BAN_MS = 10 * 60_000L
     }
 
     private val screenFilter = IntentFilter().apply {
@@ -161,11 +158,9 @@ class OverlayEngine(
         // These are protected system broadcasts, so EXPORTED cannot be spoofed by other apps.
         ContextCompat.registerReceiver(ctx, receiver, screenFilter, ContextCompat.RECEIVER_EXPORTED)
         registered = true
+        RenderPolicy.load(appCtx)
         collectJob = scope.launch {
-            repo.settings.collect {
-                cached = it
-                prepareSpare(it)
-            }
+            repo.settings.collect { applySettings(it) }
         }
         Diagnostics.init(appCtx)
         Diagnostics.post("[$tag] engine started, pid ${Process.myPid()}")
@@ -173,6 +168,44 @@ class OverlayEngine(
             refreshPowerState()
             PainterWarmUp.run() // CPU-only warm-up of the painter code
         }
+    }
+
+    private fun applySettings(settings: FpSettings) {
+        val previous = cached
+        cached = settings
+        prepareSpare(settings)
+        if (suppressed()) {
+            if (current != null) note("accessibility service active: removing foreground overlay")
+            remove()
+            return
+        }
+
+        val reloadAffectsOverlay = previous != null && (
+            previous.trigger != settings.trigger ||
+            previous.lightEffects != settings.lightEffects ||
+            previous.capFps30 != settings.capFps30 ||
+            previous.smartPower != settings.smartPower ||
+            previous.style != settings.style ||
+            previous.speed != settings.speed ||
+            previous.side != settings.side ||
+            previous.yFraction != settings.yFraction ||
+            previous.colorArgb != settings.colorArgb ||
+            previous.scale != settings.scale ||
+            previous.opacity != settings.opacity ||
+            previous.aimDeg != settings.aimDeg ||
+            previous.spread != settings.spread ||
+            previous.enabled != settings.enabled
+        )
+        if (reloadAffectsOverlay && current != null) {
+            note("settings changed: removing stale overlay and applying latest config")
+            remove()
+            if (settings.enabled && !suppressed()) trigger(TriggerMode.BOTH, true, 0L) {}
+        }
+    }
+
+    /** Explicit refresh from the foreground service; DataStore collection remains the source of truth. */
+    fun reloadConfig() {
+        scope.launch { applySettings(repo.settings.first()) }
     }
 
     fun stop() {
@@ -184,6 +217,8 @@ class OverlayEngine(
         collectJob = null
         remove()
         spare = null
+        pendingTrigger?.cancel()
+        pendingTrigger = null
     }
 
     /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
@@ -196,8 +231,13 @@ class OverlayEngine(
 
     private fun trigger(source: TriggerMode, force: Boolean, delayMs: Long, onDone: (FpSettings) -> Unit) {
         if (!force && suppressed()) return // the other engine (accessibility) handles it
-        scope.launch {
+        pendingTrigger?.cancel()
+        pendingTrigger = scope.launch {
             if (delayMs > 0L) delay(delayMs)
+            if (!force && suppressed()) {
+                note("trigger cancelled: accessibility service became active")
+                return@launch
+            }
             if (!force && source == TriggerMode.UNLOCK) lastUnlockAt = SystemClock.elapsedRealtime()
 
             if (!force && source == TriggerMode.SCREEN_ON && isAppOverlay && keyguard.isKeyguardLocked) {
@@ -211,44 +251,51 @@ class OverlayEngine(
                 return@launch
             }
 
+            // Unlock arriving within 500 ms of the wake: wait before either replaying or
+            // showing a window, so both paths respect the lock-screen teardown race.
+            if (!force && source == TriggerMode.UNLOCK &&
+                SystemClock.uptimeMillis() - lastScreenOnMs < UNLOCK_AFTER_WAKE_MS
+            ) {
+                delay(UNLOCK_RACE_DELAY_MS)
+            }
+            if (!force && suppressed()) {
+                note("trigger cancelled before window attach: accessibility service became active")
+                return@launch
+            }
+
             val done: () -> Unit = { onDone(s) }
             var reason: String? = null
             val running = current
+            if (!force && running != null && source != TriggerMode.UNLOCK) {
+                note("overlay already running; duplicate non-unlock trigger ignored")
+                return@launch
+            }
+
             if (!force && running != null) {
-                if (source != TriggerMode.UNLOCK) {
-                    note("animation already running, kept it")
-                    return@launch
-                }
                 val frames = running.framesDrawn
                 val idle = running.idleMs()
                 if (running.isHealthy() && running.restart()) {
-                    // Healthy window: replay it in place (no window-manager calls at all).
                     armSafetyNet(running, currentDurationMs)
                     watchStall(running, s, done, retried = false)
                     note("restart: USER_PRESENT replayed the running overlay ($frames frames drawn)")
                     return@launch
                 }
-                // Not healthy (never drawn, too young, or frames lagging): a clean new window, never a
-                // replay inside a window that may be stuck.
                 reason = when {
                     frames <= 1 -> "restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window"
                     frames < 3 -> "restart: USER_PRESENT, old overlay too young ($frames frames) -> new window"
                     else -> "restart: USER_PRESENT, old overlay lagging ($frames frames, $idle ms since last frame) -> new window"
                 }
             }
-            // Unlock arriving within 500 ms of the wake: the lock screen is still being torn down.
-            // Give it 150 ms before the window-manager calls (add/remove window).
-            if (!force && source == TriggerMode.UNLOCK &&
-                SystemClock.uptimeMillis() - lastScreenOnMs < UNLOCK_AFTER_WAKE_MS
-            ) {
-                delay(UNLOCK_RACE_DELAY_MS)
-            }
             show(s, done)
-            reason?.let { note(it) } // logged after the window is up, never before
+            reason?.let { note(it) }
         }
     }
 
-    private fun show(requested: FpSettings, onDone: () -> Unit, retried: Boolean = false) {
+    private fun show(
+        requested: FpSettings,
+        onDone: () -> Unit,
+        retried: Boolean = false
+    ) {
         if (needsOverlayPermission && !Settings.canDrawOverlays(ctx)) {
             note("skipped: overlay permission missing"); onDone(); return
         }
@@ -263,11 +310,8 @@ class OverlayEngine(
         val h = min((radius * 2f * Fx.EXTENT).roundToInt(), sh)
         val durationMs = (s.style.baseDurationMs / s.speed).roundToInt()
 
-        // RenderPolicy: GPU only while our UI is on screen, CPU in the background. Accessibility
-        // windows may additionally run a GPU trial after a CPU window stalled (see class comment).
-        val now = SystemClock.elapsedRealtime()
-        val gpuTrial = !isAppOverlay && now < gpuTrialUntil && now >= gpuBanUntil
-        val hardware = RenderPolicy.useHardware() || gpuTrial
+        // Accessibility windows use the persisted GPU preference immediately after the first CPU stall.
+        val hardware = RenderPolicy.useHardware(forAccessibility = !isAppOverlay)
         // Window flags: never focusable or touchable (a pure visual layer), laid out against the real
         // screen (not the system bars). The type decides the z-order: app overlays are above apps and
         // the launcher but BELOW the lock screen; accessibility overlays are not.
@@ -305,10 +349,6 @@ class OverlayEngine(
         )
         root.onStats = { stats ->
             note("done: $stats")
-            // A GPU window that completed normally: keep preferring the GPU for the accessibility engine.
-            if (hardware && !isAppOverlay && !RenderPolicy.useHardware()) {
-                gpuTrialUntil = SystemClock.elapsedRealtime() + GPU_TRIAL_MS
-            }
         }
 
         val old = current
@@ -389,16 +429,13 @@ class OverlayEngine(
         val frames = root.framesDrawn
         val now = SystemClock.elapsedRealtime()
 
-        // Learn which renderer works for the accessibility overlay on this device.
-        if (!isAppOverlay) {
-            if (currentHardware && !RenderPolicy.useHardware()) {
-                gpuTrialUntil = 0L
-                gpuBanUntil = now + GPU_BAN_MS
-                note("renderer: GPU window stalled too -> back to CPU for 10 min")
-            } else if (!currentHardware) {
-                gpuTrialUntil = now + GPU_TRIAL_MS
-                note("renderer: CPU window stalled -> next accessibility windows try the GPU")
-            }
+        // A first accessibility CPU stall permanently promotes subsequent a11y windows to GPU.
+        // Do not clear this preference on a later GPU stall: the A16 4G repeatedly stalls on CPU.
+        if (!isAppOverlay && !currentHardware && !RenderPolicy.uiVisible) {
+            RenderPolicy.setPreferGpuForA11y(appCtx, true)
+            note("renderer: accessibility CPU stalled -> GPU preference persisted for subsequent a11y windows")
+        } else if (!isAppOverlay && currentHardware) {
+            note("renderer: accessibility GPU window stalled; persisted GPU preference retained")
         }
 
         // A stall in the same moment as the unlock is never answered with another window: every
@@ -454,6 +491,8 @@ class OverlayEngine(
 
     /** Removes the current window and cancels its deadline, watchdog and callbacks. */
     fun remove() {
+        pendingTrigger?.cancel()
+        pendingTrigger = null
         dismissJob?.cancel()
         dismissJob = null
         stallJob?.cancel()

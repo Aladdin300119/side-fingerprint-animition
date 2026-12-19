@@ -45,7 +45,7 @@ object BackupCodec {
         capFps30 = o.optBoolean("cap30", base.capFps30),
         smartPower = o.optBoolean("smartPower", base.smartPower),
         themeMode = enumOr(o.optString("theme"), base.themeMode),
-        dynamicColor = o.optBoolean("dynamic", base.dynamicColor)
+        dynamicColor = o.optBoolean("dynamic", base.dynamicColor),
     )
 
     fun encodePresets(list: List<Preset>): String {
