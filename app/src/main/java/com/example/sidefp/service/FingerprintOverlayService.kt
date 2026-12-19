@@ -87,6 +87,7 @@ class FingerprintOverlayService : Service() {
             ACTION_PREVIEW -> engine.preview(intent.getLongExtra(EXTRA_DELAY_MS, 0L)) { s ->
                 if (!s.enabled) stopSelf()
             }
+            ACTION_RELOAD -> engine.reloadSettings()
         }
         return START_STICKY
     }
@@ -120,6 +121,7 @@ class FingerprintOverlayService : Service() {
         private const val NOTIF_ID = 42
         const val ACTION_STOP = "com.example.sidefp.STOP"
         const val ACTION_PREVIEW = "com.example.sidefp.PREVIEW"
+        const val ACTION_RELOAD = "com.example.sidefp.RELOAD"
         const val EXTRA_DELAY_MS = "delay_ms"
 
         private fun intent(c: Context) = Intent(c, FingerprintOverlayService::class.java)
@@ -127,6 +129,13 @@ class FingerprintOverlayService : Service() {
         /** Never throws: some OEMs refuse background starts. */
         fun start(c: Context) { runCatching { ContextCompat.startForegroundService(c, intent(c)) } }
         fun stop(c: Context) { c.stopService(intent(c)) }
+
+        /** Refreshes the running foreground engine after persisted settings change. */
+        fun reload(c: Context) {
+            runCatching {
+                ContextCompat.startForegroundService(c, intent(c).setAction(ACTION_RELOAD))
+            }
+        }
 
         /** Uses the accessibility service if it is connected, otherwise the foreground service. */
         fun preview(c: Context, delayMs: Long = 0L) {
