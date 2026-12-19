@@ -236,6 +236,12 @@ class OverlayEngine(
     private fun trigger(source: TriggerMode, force: Boolean, delayMs: Long, onDone: (FpSettings) -> Unit) {
         if (!force && suppressed()) return // the other engine (accessibility) handles it
         scope.launch {
+            // Start SoundPool preloading before preview delay so the first drawn frame does not
+            // race a cold asynchronous sample load.
+            val beforeDelay = cached ?: repo.settings.first()
+            if (beforeDelay.soundEnabled && soundManager == null) {
+                soundManager = SoundManager(appCtx)
+            }
             if (delayMs > 0L) delay(delayMs)
             if (!force && source == TriggerMode.UNLOCK) lastUnlockAt = SystemClock.elapsedRealtime()
 
