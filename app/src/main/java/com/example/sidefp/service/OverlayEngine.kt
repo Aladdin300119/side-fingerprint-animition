@@ -274,6 +274,7 @@ class OverlayEngine(
                 }
             }
             show(s, done)
+            reason?.let { note(it) }
         }
     }
 
