@@ -26,10 +26,6 @@ class OverlayRoot(context: Context) : FrameLayout(context) {
         get() = anim.onStats
         set(value) { anim.onStats = value }
 
-    var onFirstFrameDrawn: (() -> Unit)?
-        get() = anim.onFirstFrameDrawn
-        set(value) { anim.onFirstFrameDrawn = value }
-
     val firstDrawMs: Float get() = anim.firstDrawMs
     /** 0..1, advances only while frames are really being drawn. */
     val progress: Float get() = anim.progressNow
@@ -79,8 +75,6 @@ class OverlayAnimationView(context: Context) : View(context) {
     private var onFinished: (() -> Unit)? = null
 
     var onStats: ((String) -> Unit)? = null
-    /** One-shot callback fired after the first frame has actually been rendered. */
-    var onFirstFrameDrawn: (() -> Unit)? = null
     var firstDrawMs = 0f
         private set
     val progressNow: Float get() = progress
@@ -188,7 +182,6 @@ class OverlayAnimationView(context: Context) : View(context) {
         done = true
         onFinished = null
         onStats = null
-        onFirstFrameDrawn = null
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -248,11 +241,6 @@ class OverlayAnimationView(context: Context) : View(context) {
         val t = progress
 
         painter.draw(canvas, t, frame)
-        if (frames == 1) {
-            val firstFrame = onFirstFrameDrawn
-            onFirstFrameDrawn = null
-            firstFrame?.invoke()
-        }
 
         if (t >= 1f) {
             done = true
