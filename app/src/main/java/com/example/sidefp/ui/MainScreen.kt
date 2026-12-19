@@ -1,6 +1,5 @@
 package com.example.sidefp.ui
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
@@ -283,23 +282,6 @@ private fun SettingsTab(vm: SettingsViewModel, cur: FpSettings, change: Change) 
         GlassSwitchRow(stringResource(R.string.smart_title), stringResource(R.string.smart_desc), cur.smartPower) { v ->
             change { it.copy(smartPower = v) }
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.sound_title), fontWeight = FontWeight.SemiBold)
-                Text(stringResource(R.string.sound_desc), style = MaterialTheme.typography.bodySmall)
-            }
-            GlassSwitch(cur.soundEnabled) { enabled ->
-                change { it.copy(soundEnabled = enabled) }
-            }
-        }
-        GlassButton(stringResource(R.string.sound_settings), Modifier.fillMaxWidth(), compact = true) {
-            openSoundSettings(ctx)
-        }
-        Text(stringResource(R.string.sound_system_note), style = MaterialTheme.typography.bodySmall)
     }
 
     GlassCard(stringResource(R.string.appearance_title)) {
@@ -321,14 +303,6 @@ private fun SettingsTab(vm: SettingsViewModel, cur: FpSettings, change: Change) 
     }
 
     PresetsCard(vm)
-}
-
-private fun openSoundSettings(ctx: Context) {
-    try {
-        ctx.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (_: ActivityNotFoundException) {
-        Toast.makeText(ctx, R.string.sound_settings_unavailable, Toast.LENGTH_SHORT).show()
-    }
 }
 
 private fun openLanguageSettings(ctx: Context) {
