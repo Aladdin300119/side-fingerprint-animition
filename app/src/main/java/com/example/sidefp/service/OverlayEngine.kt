@@ -200,9 +200,10 @@ class OverlayEngine(
             soundPendingForSession = false
             soundPlayedForSession = false
             if (current != null) {
+                val canRearm = !suppressed()
                 note("settings changed: re-arming active overlay with latest config")
                 remove()
-                trigger(TriggerMode.BOTH, true, 0L) {}
+                if (canRearm) trigger(TriggerMode.BOTH, true, 0L) {}
             }
         }
     }
