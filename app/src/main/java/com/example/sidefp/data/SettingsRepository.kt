@@ -40,7 +40,6 @@ class SettingsRepository(context: Context) {
             p[K.SMART] = s.smartPower
             p[K.THEME] = s.themeMode.name
             p[K.DYNAMIC] = s.dynamicColor
-            p[K.SOUND] = s.soundEnabled
             p[K.FX_ON] = s.enabled
             p[K.ENABLED] = s.serviceEnabled
         }
@@ -80,7 +79,6 @@ class SettingsRepository(context: Context) {
             smartPower = this[K.SMART] ?: d.smartPower,
             themeMode = enumOr(this[K.THEME], d.themeMode),
             dynamicColor = this[K.DYNAMIC] ?: d.dynamicColor,
-            soundEnabled = this[K.SOUND] ?: d.soundEnabled,
             enabled = this[K.FX_ON] ?: d.enabled,
             serviceEnabled = this[K.ENABLED] ?: d.serviceEnabled
         )
@@ -106,7 +104,6 @@ class SettingsRepository(context: Context) {
         val SMART = booleanPreferencesKey("smart_power")
         val THEME = stringPreferencesKey("theme_mode")
         val DYNAMIC = booleanPreferencesKey("dynamic_color")
-        val SOUND = booleanPreferencesKey("sound_enabled")
         val PRESETS = stringPreferencesKey("presets_json")
         val FX_ON = booleanPreferencesKey("effects_enabled")
         val ENABLED = booleanPreferencesKey("service_enabled")
