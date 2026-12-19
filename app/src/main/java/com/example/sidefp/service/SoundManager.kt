@@ -40,7 +40,7 @@ class SoundManager(context: Context) {
                 synchronized(lock) {
                     if (status == 0) loadedSamples.add(sampleId)
                 }
-                if (status == 0) playPendingIfReady(sampleId)
+                if (status == 0) playPendingIfReady(sampleId) else failPending(sampleId)
             }
         }
 
@@ -77,13 +77,26 @@ class SoundManager(context: Context) {
         if (ready) {
             onResult(playSample(style, sampleId))
         } else {
-            synchronized(lock) {
-                pending?.onResult?.invoke(false)
+            val replaced = synchronized(lock) {
+                val old = pending
                 pending = Pending(style, isValid, onResult)
+                old
             }
+            replaced?.onResult?.invoke(false)
             Log.i(TAG, "play queued until preload completes style=" + style + " sampleId=" + sampleId)
             playPendingIfReady(sampleId)
         }
+    }
+
+    private fun failPending(failedSampleId: Int) {
+        val request = synchronized(lock) {
+            val current = pending ?: return
+            if (sampleIds[current.style] != failedSampleId) return
+            pending = null
+            current
+        }
+        Log.e(TAG, "preload failed; dropping pending sound style=" + request.style + " sampleId=" + failedSampleId)
+        request.onResult(false)
     }
 
     private fun playPendingIfReady(loadedSampleId: Int) {
