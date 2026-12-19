@@ -28,6 +28,7 @@ object BackupCodec {
         .put("smartPower", s.smartPower)
         .put("theme", s.themeMode.name)
         .put("dynamic", s.dynamicColor)
+        .put("soundEnabled", s.soundEnabled)
 
     /** Missing/invalid fields fall back to [base]; numbers are clamped to their valid ranges. */
     fun settingsFromJson(o: JSONObject, base: FpSettings = FpSettings()): FpSettings = base.copy(
@@ -45,7 +46,8 @@ object BackupCodec {
         capFps30 = o.optBoolean("cap30", base.capFps30),
         smartPower = o.optBoolean("smartPower", base.smartPower),
         themeMode = enumOr(o.optString("theme"), base.themeMode),
-        dynamicColor = o.optBoolean("dynamic", base.dynamicColor)
+        dynamicColor = o.optBoolean("dynamic", base.dynamicColor),
+        soundEnabled = o.optBoolean("soundEnabled", base.soundEnabled)
     )
 
     fun encodePresets(list: List<Preset>): String {
