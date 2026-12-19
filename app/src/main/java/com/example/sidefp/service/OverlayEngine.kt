@@ -83,6 +83,7 @@ class OverlayEngine(
     private val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     private val repo = SettingsRepository(ctx)
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val soundManager = SoundManager(appCtx)
 
     @Volatile private var cached: FpSettings? = null
     private var current: OverlayRoot? = null
@@ -105,6 +106,9 @@ class OverlayEngine(
     private var lastScreenOnMs = 0L
     private var gpuTrialUntil = 0L
     private var gpuBanUntil = 0L
+    private var soundPlayedForSession = false
+    private var soundEligibleAtElapsed = 0L
+    private var lastSoundAtElapsed = 0L
 
     private companion object {
         /** Extra time allowed after the natural duration before the window is force-removed. */
@@ -125,6 +129,7 @@ class OverlayEngine(
         const val SHORT_CLEAR_MS = 700L
         const val GPU_TRIAL_MS = 10 * 60_000L
         const val GPU_BAN_MS = 10 * 60_000L
+        const val SOUND_COOLDOWN_MS = 750L
     }
 
     private val screenFilter = IntentFilter().apply {
@@ -184,6 +189,7 @@ class OverlayEngine(
         collectJob = null
         remove()
         spare = null
+        soundManager.release()
     }
 
     /** Raw broadcast log (persisted, so it survives a process death). Only the engine that acts logs it. */
@@ -211,44 +217,54 @@ class OverlayEngine(
                 return@launch
             }
 
+            // Unlock arriving within 500 ms of the wake: wait before either replaying or
+            // showing a window, so both paths respect the lock-screen teardown race.
+            if (!force && source == TriggerMode.UNLOCK &&
+                SystemClock.uptimeMillis() - lastScreenOnMs < UNLOCK_AFTER_WAKE_MS
+            ) {
+                delay(UNLOCK_RACE_DELAY_MS)
+            }
+
             val done: () -> Unit = { onDone(s) }
             var reason: String? = null
             val running = current
+            if (!force && running != null && source != TriggerMode.UNLOCK) {
+                note("animation already running, kept it")
+                return@launch
+            }
+
+            // A sound session begins only for an accepted preview/unlock run. Playback is
+            // still deferred until the view reports its first actually drawn frame.
+            soundPlayedForSession = false
+            soundEligibleAtElapsed = SystemClock.elapsedRealtime()
+
             if (!force && running != null) {
-                if (source != TriggerMode.UNLOCK) {
-                    note("animation already running, kept it")
-                    return@launch
-                }
                 val frames = running.framesDrawn
                 val idle = running.idleMs()
+                running.onFirstFrameDrawn = { playFirstFrameSound(s) }
                 if (running.isHealthy() && running.restart()) {
-                    // Healthy window: replay it in place (no window-manager calls at all).
                     armSafetyNet(running, currentDurationMs)
                     watchStall(running, s, done, retried = false)
                     note("restart: USER_PRESENT replayed the running overlay ($frames frames drawn)")
                     return@launch
                 }
-                // Not healthy (never drawn, too young, or frames lagging): a clean new window, never a
-                // replay inside a window that may be stuck.
+                running.onFirstFrameDrawn = null
                 reason = when {
                     frames <= 1 -> "restart: USER_PRESENT, old overlay was never drawn ($frames frames) -> new window"
                     frames < 3 -> "restart: USER_PRESENT, old overlay too young ($frames frames) -> new window"
                     else -> "restart: USER_PRESENT, old overlay lagging ($frames frames, $idle ms since last frame) -> new window"
                 }
             }
-            // Unlock arriving within 500 ms of the wake: the lock screen is still being torn down.
-            // Give it 150 ms before the window-manager calls (add/remove window).
-            if (!force && source == TriggerMode.UNLOCK &&
-                SystemClock.uptimeMillis() - lastScreenOnMs < UNLOCK_AFTER_WAKE_MS
-            ) {
-                delay(UNLOCK_RACE_DELAY_MS)
-            }
             show(s, done)
-            reason?.let { note(it) } // logged after the window is up, never before
         }
     }
 
-    private fun show(requested: FpSettings, onDone: () -> Unit, retried: Boolean = false) {
+    private fun show(
+        requested: FpSettings,
+        onDone: () -> Unit,
+        retried: Boolean = false,
+        allowSound: Boolean = true
+    ) {
         if (needsOverlayPermission && !Settings.canDrawOverlays(ctx)) {
             note("skipped: overlay permission missing"); onDone(); return
         }
@@ -267,7 +283,7 @@ class OverlayEngine(
         // windows may additionally run a GPU trial after a CPU window stalled (see class comment).
         val now = SystemClock.elapsedRealtime()
         val gpuTrial = !isAppOverlay && now < gpuTrialUntil && now >= gpuBanUntil
-        val hardware = RenderPolicy.useHardware() || gpuTrial
+        val hardware = RenderPolicy.useHardware(forAccessibility = !isAppOverlay) || gpuTrial
         // Window flags: never focusable or touchable (a pure visual layer), laid out against the real
         // screen (not the system bars). The type decides the z-order: app overlays are above apps and
         // the launcher but BELOW the lock screen; accessibility overlays are not.
@@ -303,6 +319,7 @@ class OverlayEngine(
             s.style, s.colorArgb, radius, s.opacity, s.lightEffects, s.capFps30,
             s.aimDeg, s.spread, s.side, durationMs, hardware, finish
         )
+        root.onFirstFrameDrawn = if (allowSound) ({ playFirstFrameSound(requested) }) else null
         root.onStats = { stats ->
             note("done: $stats")
             // A GPU window that completed normally: keep preferring the GPU for the accessibility engine.
@@ -391,13 +408,15 @@ class OverlayEngine(
 
         // Learn which renderer works for the accessibility overlay on this device.
         if (!isAppOverlay) {
-            if (currentHardware && !RenderPolicy.useHardware()) {
+            if (currentHardware && !RenderPolicy.uiVisible) {
+                RenderPolicy.preferGpuForA11y = false
                 gpuTrialUntil = 0L
                 gpuBanUntil = now + GPU_BAN_MS
                 note("renderer: GPU window stalled too -> back to CPU for 10 min")
-            } else if (!currentHardware) {
+            } else if (!currentHardware && !RenderPolicy.uiVisible && now >= gpuBanUntil) {
+                RenderPolicy.preferGpuForA11y = true
                 gpuTrialUntil = now + GPU_TRIAL_MS
-                note("renderer: CPU window stalled -> next accessibility windows try the GPU")
+                note("renderer: CPU window stalled -> GPU preferred immediately for accessibility windows")
             }
         }
 
@@ -411,7 +430,16 @@ class OverlayEngine(
             return
         }
         note("frames stalled ($frames frames, $idle ms without a frame) -> new window")
-        show(settings, onDone, retried = true)
+        show(settings, onDone, retried = true, allowSound = false)
+    }
+
+    /** Called only after OverlayAnimationView has drawn its first actual frame. */
+    private fun playFirstFrameSound(settings: FpSettings) {
+        if (!settings.soundEnabled || soundPlayedForSession) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < soundEligibleAtElapsed || now - lastSoundAtElapsed < SOUND_COOLDOWN_MS) return
+        soundPlayedForSession = true
+        if (soundManager.play(settings.style)) lastSoundAtElapsed = now
     }
 
     /** Keeps one detached, fully built root ready (view + painter + shaders for the current style/color). */
