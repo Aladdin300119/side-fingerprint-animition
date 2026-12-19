@@ -31,7 +31,7 @@ object RenderPolicy {
     fun setPreferGpuForA11y(context: Context, enabled: Boolean) {
         preferGpuForA11y = enabled
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_PREFER_GPU_A11Y, enabled).apply()
+            .edit().putBoolean(KEY_PREFER_GPU_A11Y, enabled).commit()
         Log.i("RenderPolicy", "persisted preferGpuForA11y=$enabled")
     }
 
